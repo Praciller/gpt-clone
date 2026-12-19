@@ -8,12 +8,13 @@ The default is deterministic demo mode and makes no model-provider calls.
 
 ```powershell
 uv sync --group test
-$env:DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/luma_chat"
+$env:TEST_DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/luma_chat_test"
 uv run --group test pytest -q
+$env:DATABASE_URL = "postgresql://postgres:postgres@localhost:5432/luma_chat"
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-Tests use a real PostgreSQL database. Set `TEST_DATABASE_URL` to select a separate test database; otherwise they use `DATABASE_URL`.
+Tests use a real PostgreSQL database. They require `TEST_DATABASE_URL` and refuse to run when it points to the configured runtime database. The test database must be disposable; migrations and startup recovery update its data.
 
 ## Model configuration
 

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import asyncpg
@@ -13,16 +15,38 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.config import ModelTarget, Settings
+from app.generation import ActiveTurn, turn_stream
 from app.main import create_app
 
 
 @pytest.fixture
-def settings() -> Settings:
+def settings(monkeypatch: pytest.MonkeyPatch) -> Settings:
+    test_database_url = (os.getenv("TEST_DATABASE_URL") or "").strip()
+    if not test_database_url:
+        pytest.fail("TEST_DATABASE_URL must point to an isolated PostgreSQL test database.")
+    monkeypatch.setenv("CHAT_MODE", "demo")
     base = Settings.from_env()
-    database_url = os.getenv("TEST_DATABASE_URL", base.database_url)
+    test_target = urlsplit(test_database_url)
+    runtime_target = urlsplit(base.database_url)
+    if test_target.scheme not in {"postgres", "postgresql"} or not test_target.hostname or not test_target.path:
+        pytest.fail("TEST_DATABASE_URL must be a PostgreSQL URL naming a database.")
+    test_scheme = "postgresql" if test_target.scheme == "postgres" else test_target.scheme
+    runtime_scheme = "postgresql" if runtime_target.scheme == "postgres" else runtime_target.scheme
+    if (
+        test_scheme,
+        test_target.hostname,
+        test_target.port or 5432,
+        test_target.path.rstrip("/"),
+    ) == (
+        runtime_scheme,
+        runtime_target.hostname,
+        runtime_target.port or 5432,
+        runtime_target.path.rstrip("/"),
+    ):
+        pytest.fail("TEST_DATABASE_URL must not point to the configured runtime database.")
     return replace(
         base,
-        database_url=database_url,
+        database_url=test_database_url,
         chat_mode="demo",
         cookie_secure=False,
         app_origin=None,
@@ -128,6 +152,52 @@ def test_session_cookie_conversation_crud_search_and_owner_isolation(settings: S
         )
         assert deleted.status_code == 204
         assert owner.get(f"/api/conversations/{conversation_id}").status_code == 404
+
+
+def test_conversation_cap_serializes_parallel_creates(client: TestClient, settings: Settings):
+    client.get("/api/session")
+    token = client.cookies.get(settings.cookie_name)
+    assert token
+
+    async def seed_conversations() -> str:
+        connection = await asyncpg.connect(settings.database_url)
+        try:
+            session_id = await connection.fetchval(
+                "SELECT id FROM sessions WHERE token_hash = $1",
+                hashlib.sha256(token.encode("utf-8")).digest(),
+            )
+            await connection.executemany(
+                "INSERT INTO conversations(id, session_id) VALUES ($1, $2)",
+                [(str(uuid4()), session_id) for _ in range(99)],
+            )
+            return session_id
+        finally:
+            await connection.close()
+
+    session_id = asyncio.run(seed_conversations())
+    assert session_id
+
+    def create_one():
+        return client.post(
+            "/api/conversations", json={}, headers={"Origin": "http://testserver"}
+        )
+
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        responses = list(executor.map(lambda _: create_one(), range(6)))
+
+    assert sum(response.status_code == 200 for response in responses) == 1
+    assert sum(response.status_code == 429 for response in responses) == 5
+
+    async def count_conversations() -> int:
+        connection = await asyncpg.connect(settings.database_url)
+        try:
+            return await connection.fetchval(
+                "SELECT COUNT(*) FROM conversations WHERE session_id = $1", session_id
+            )
+        finally:
+            await connection.close()
+
+    assert asyncio.run(count_conversations()) == 100
 
 
 def test_turn_sse_persistence_idempotency_and_regeneration(client: TestClient, settings: Settings):
@@ -329,6 +399,77 @@ def test_concurrent_turn_denied_and_stop_marks_message_stopped(settings: Setting
         assert events[-1]["type"] == "stopped"
         persisted = client.get(f"/api/conversations/{conversation_id}").json()["messages"]
         assert persisted[-1]["status"] == "stopped"
+        assert persisted[-1]["content"] == "first chunk "
+
+
+def test_closing_stream_after_accept_cancels_generation():
+    class ConnectedRequest:
+        async def is_disconnected(self) -> bool:
+            return False
+
+    async def run() -> None:
+        started = asyncio.Event()
+        cancellations = 0
+
+        async def hold_generation() -> None:
+            nonlocal cancellations
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                cancellations += 1
+                raise
+
+        active = ActiveTurn(
+            conversation_id="conversation",
+            message_id="message",
+            session_id="session",
+            ip_key="ip",
+            requested_model="Luma Demo",
+            target=None,
+            history=[],
+            provider=SlowDemoProvider(),
+            queue=asyncio.Queue(),
+        )
+        active.task = asyncio.create_task(hold_generation())
+        await started.wait()
+        stream = turn_stream(ConnectedRequest(), active)
+        accepted = await stream.__anext__()
+        assert '"type": "accepted"' in accepted
+        await stream.aclose()
+        assert active.task.done()
+        assert active.task.cancelled()
+        assert active.stop_reason == "interrupted"
+        assert cancellations == 1
+
+    asyncio.run(run())
+
+
+def test_terminal_sse_is_sent_when_persistence_fails_twice(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+):
+    from app import generation
+
+    attempts = 0
+
+    async def fail_persist(*_args, **_kwargs):
+        nonlocal attempts
+        attempts += 1
+        raise RuntimeError("database unavailable")
+
+    class LongDemoProvider:
+        async def stream(self, _history):
+            yield "x" * 120
+
+    monkeypatch.setattr(generation, "persist_message", fail_persist)
+    app = create_app(settings, provider_factory=lambda _: LongDemoProvider())
+    with TestClient(app) as client:
+        conversation_id = client.post("/api/conversations", json={}).json()["id"]
+        events, _ = _post_turn(client, conversation_id, content="trigger persistence")
+        assert events[-1]["type"] == "failed"
+        assert events[-1]["scope"] == "global"
+        assert attempts == 2
+        assert conversation_id not in app.state.active_turns
 
 
 def test_session_rate_limit_has_retry_contract(settings: Settings):

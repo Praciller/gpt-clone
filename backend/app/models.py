@@ -35,4 +35,3 @@ class TurnBody(BaseModel):
 
 class StopBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-

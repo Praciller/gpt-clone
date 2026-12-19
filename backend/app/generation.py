@@ -89,22 +89,27 @@ async def persist_message(
     active: ActiveTurn,
     content: str,
     status: str,
-) -> None:
+) -> bool:
     async with app.state.pool.acquire() as connection:
-        await connection.execute(
+        updated = await connection.fetchval(
             """
             UPDATE messages
             SET content = $2, status = $3, updated_at = NOW()
-            WHERE id = $1 AND status = 'streaming'
+            WHERE id = $1
+              AND (status = 'streaming' OR ($3 = 'stopped' AND status = 'stopped'))
+            RETURNING id
             """,
             active.message_id,
             content,
             status,
         )
+        if updated is None:
+            return False
         await connection.execute(
             "UPDATE conversations SET updated_at = NOW() WHERE id = $1",
             active.conversation_id,
         )
+        return True
 
 
 def failed_event(error: ApiError) -> dict[str, Any]:
@@ -118,9 +123,24 @@ def failed_event(error: ApiError) -> dict[str, Any]:
     return event
 
 
+def _fallback_failure(active: ActiveTurn) -> dict[str, Any]:
+    model = active.target.id if active.target else "Luma Demo"
+    return {
+        "type": "failed",
+        "detail": "The response could not be completed. Try again shortly.",
+        "scope": "global",
+        "retryAfterSeconds": 30,
+        "model": model,
+    }
+
+
+def _enqueue_terminal(active: ActiveTurn, event: dict[str, Any]) -> None:
+    active.queue.put_nowait(event)
+
+
 async def run_generation(app: FastAPI, active: ActiveTurn) -> None:
     content = ""
-    terminal_event: dict[str, Any]
+    terminal_event = _fallback_failure(active)
     target = active.target
     try:
         if target is None:
@@ -142,13 +162,15 @@ async def run_generation(app: FastAPI, active: ActiveTurn) -> None:
 
         if active.stop_reason:
             raise asyncio.CancelledError
-        await persist_message(app, active, content, "completed")
+        if not await persist_message(app, active, content, "completed"):
+            if active.stop_reason is None:
+                active.stop_reason = "interrupted"
+            raise asyncio.CancelledError
         terminal_event = {"type": "completed", "model": target.id if target else "Luma Demo"}
     except asyncio.CancelledError:
         final_status = active.stop_reason or "interrupted"
         if final_status not in {"stopped", "interrupted"}:
             final_status = "interrupted"
-        await persist_message(app, active, content, final_status)
         terminal_event = (
             {"type": "stopped", "model": target.id if target else "Luma Demo"}
             if final_status == "stopped"
@@ -160,11 +182,11 @@ async def run_generation(app: FastAPI, active: ActiveTurn) -> None:
                 "model": target.id if target else "Luma Demo",
             }
         )
+        await persist_message(app, active, content, final_status)
     except ApiError as error:
-        await persist_message(app, active, content, "failed")
         terminal_event = failed_event(error)
-    except ProviderError as provider_error:
         await persist_message(app, active, content, "failed")
+    except ProviderError as provider_error:
         target_name = target.id if target else "Luma Demo"
         terminal_event = failed_event(
             ApiError(
@@ -175,26 +197,31 @@ async def run_generation(app: FastAPI, active: ActiveTurn) -> None:
                 model=target_name,
             )
         )
+        await persist_message(app, active, content, "failed")
     except Exception:
         logger.error("Generation failed for message %s", active.message_id)
-        await persist_message(app, active, content, "failed")
         target_name = target.id if target else "Luma Demo"
         terminal_event = failed_event(
             ApiError(
                 503,
-                f"{target_name} is temporarily unavailable. Switch models or retry shortly.",
-                scope="model",
+                "The response could not be completed. Try again shortly.",
+                scope="global",
                 retry_after_seconds=30,
                 model=target_name,
             )
         )
+        await persist_message(app, active, content, "failed")
     finally:
-        if active.slot_target is not None:
-            release_slot(app, active.slot_target)
-            active.slot_target = None
-        app.state.active_turns.pop(active.conversation_id, None)
-
-    await active.queue.put(terminal_event)
+        try:
+            if active.slot_target is not None:
+                release_slot(app, active.slot_target)
+                active.slot_target = None
+        except Exception:
+            logger.error("Could not release generation slot for message %s", active.message_id)
+        finally:
+            if app.state.active_turns.get(active.conversation_id) is active:
+                app.state.active_turns.pop(active.conversation_id, None)
+            _enqueue_terminal(active, terminal_event)
 
 
 def turn_stream(request: Request, active: ActiveTurn) -> AsyncIterator[str]:
@@ -202,27 +229,29 @@ def turn_stream(request: Request, active: ActiveTurn) -> AsyncIterator[str]:
         terminal = False
         accepted_model = active.target.id if active.target else "Luma Demo"
         accepted = {"type": "accepted", "messageId": active.message_id, "model": accepted_model}
-        yield f"data: {json.dumps(accepted, ensure_ascii=False)}\n\n"
         try:
+            yield f"data: {json.dumps(accepted, ensure_ascii=False)}\n\n"
             while True:
                 if await request.is_disconnected():
-                    active.stop_reason = "interrupted"
-                    if active.task and not active.task.done():
-                        active.task.cancel()
+                    if active.stop_reason is None:
+                        active.stop_reason = "interrupted"
                     break
                 try:
                     event = await asyncio.wait_for(active.queue.get(), timeout=1)
                 except TimeoutError:
                     continue
+                terminal = event.get("type") in {"completed", "stopped", "failed"}
                 yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-                if event.get("type") in {"completed", "stopped", "failed"}:
-                    terminal = True
+                if terminal:
                     break
         finally:
-            if not terminal and active.task and not active.task.done():
-                if active.stop_reason is None:
-                    active.stop_reason = "interrupted"
-                active.task.cancel()
-                await asyncio.gather(active.task, return_exceptions=True)
+            task = active.task
+            if task is not None:
+                if not terminal and not task.done():
+                    if active.stop_reason is None:
+                        active.stop_reason = "interrupted"
+                    if not task.cancelling():
+                        task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     return generate()

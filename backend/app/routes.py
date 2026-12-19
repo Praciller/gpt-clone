@@ -155,6 +155,9 @@ def register_routes(app: FastAPI, config: Settings) -> None:
         conversation_id = str(uuid4())
         async with request.app.state.pool.acquire() as connection:
             async with connection.transaction():
+                await connection.fetchval(
+                    "SELECT id FROM sessions WHERE id = $1 FOR UPDATE", session_id
+                )
                 count = await connection.fetchval(
                     "SELECT COUNT(*) FROM conversations WHERE session_id = $1", session_id
                 )
@@ -576,7 +579,8 @@ def register_routes(app: FastAPI, config: Settings) -> None:
             target=serving_target,
             history=active_history,
             provider=request.app.state.provider,
-            queue=asyncio.Queue(maxsize=64),
+            # Provider output is capped by max_output_tokens, bounding this stream buffer.
+            queue=asyncio.Queue(),
             slot_target=slot_target,
         )
         slot_target = None
@@ -598,26 +602,41 @@ def register_routes(app: FastAPI, config: Settings) -> None:
         session_id: str = Depends(current_session_id),
     ) -> Response:
         async with request.app.state.pool.acquire() as connection:
-            async with connection.transaction():
-                conversation = await _get_conversation(connection, conversation_id, session_id)
-                if conversation is None:
-                    raise HTTPException(status_code=404, detail="Conversation not found.")
-                message_id = await connection.fetchval(
-                    """
-                    UPDATE messages SET status = 'stopped', updated_at = NOW()
-                    WHERE conversation_id = $1 AND role = 'assistant' AND status = 'streaming'
-                    RETURNING id
-                    """,
-                    conversation_id,
-                )
-                if message_id:
-                    await connection.execute(
-                        "UPDATE conversations SET updated_at = NOW() WHERE id = $1",
-                        conversation_id,
-                    )
+            conversation = await _get_conversation(connection, conversation_id, session_id)
+            if conversation is None:
+                raise HTTPException(status_code=404, detail="Conversation not found.")
+            message_id = await connection.fetchval(
+                """
+                SELECT id FROM messages
+                WHERE conversation_id = $1 AND role = 'assistant' AND status = 'streaming'
+                LIMIT 1
+                """,
+                conversation_id,
+            )
         active = request.app.state.active_turns.get(conversation_id)
-        if message_id and active and active.task and not active.task.done():
-            active.stop_reason = "stopped"
-            active.task.cancel()
+        if message_id:
+            matching_active = (
+                active is not None and active.message_id == message_id and active.task is not None
+            )
+            if matching_active:
+                active.stop_reason = "stopped"
+            async with request.app.state.pool.acquire() as connection:
+                async with connection.transaction():
+                    stopped_id = await connection.fetchval(
+                        """
+                        UPDATE messages SET status = 'stopped', updated_at = NOW()
+                        WHERE id = $1 AND status = 'streaming'
+                        RETURNING id
+                        """,
+                        message_id,
+                    )
+                    if stopped_id:
+                        await connection.execute(
+                            "UPDATE conversations SET updated_at = NOW() WHERE id = $1",
+                            conversation_id,
+                        )
+            if stopped_id and matching_active:
+                if not active.task.done() and not active.task.cancelling():
+                    active.task.cancel()
+                await asyncio.gather(active.task, return_exceptions=True)
         return Response(status_code=204)
-

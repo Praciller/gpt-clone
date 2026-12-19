@@ -4,6 +4,27 @@ export type Session = {
   models: string[]
 }
 
+export type AuthUser = {
+  id: string
+  email: string
+  provider: 'email' | 'google'
+}
+
+export type AuthBootstrap = {
+  user: AuthUser | null
+  googleClientId: string | null
+  googleNonce: string | null
+}
+
+export type UserPreferences = {
+  theme: 'dark' | 'light' | 'system'
+  model: string
+  voiceInputEnabled: boolean
+  readAloudEnabled: boolean
+  voiceName: string
+  voiceRate: number
+}
+
 export type Profile = {
   displayName: string
   nickname: string

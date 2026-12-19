@@ -108,6 +108,16 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .section-heading:hover { background: var(--sidebar-hover); color: var(--text); }
 .section-heading svg, .project-toggle > svg:first-child { color: var(--faint); transform: rotate(-90deg); transition: transform .14s ease; }
 .section-heading svg.is-open, .project-toggle > svg:first-child.is-open { transform: rotate(0); }
+.topbar-sign-in { min-height: 32px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--raised); color: var(--text-soft); cursor: pointer; font: inherit; font-size: 12px; font-weight: 550; }
+.topbar-sign-in:hover { background: var(--raised-hover); color: var(--text); }
+.topbar-account-identity { max-width: 200px; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.profile-menu .auth-menu-action { color: var(--text); font-weight: 550; }
+.profile-menu .auth-menu-action svg { color: #91a9fa; }
+
+@media (max-width: 520px) {
+  .topbar-sign-in { min-height: 31px; padding: 0 10px; font-size: 11px; }
+  .topbar-account-identity { max-width: min(30vw, 132px); font-size: 10px; }
+}
 .section-add { width: 30px; height: 30px; flex: 0 0 30px; margin-right: 2px; opacity: .55; }
 .section-heading-row .section-heading { width: auto; flex: 1; }
 .section-heading-row:hover .section-add, .section-add:focus-visible { opacity: 1; }

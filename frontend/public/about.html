@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#000000">
+    <meta name="description" content="About GPT Dream Chat, an independent bilingual chat app powered by self-hosted Qwen models.">
+    <title>About GPT Dream Chat</title>
+    <link rel="stylesheet" href="/legal.css">
+  </head>
+  <body>
+    <div class="site-shell">
+      <header class="site-header">
+        <a class="brand" href="/" aria-label="GPT Dream Chat home"><span class="brand-mark" aria-hidden="true">G</span><span>GPT Dream Chat</span></a>
+        <nav class="site-nav" aria-label="Main navigation">
+          <a href="/privacy.html">Privacy</a>
+          <a class="nav-cta" href="/">Open chat</a>
+        </nav>
+      </header>
+
+      <main class="about-main">
+        <section class="hero" aria-labelledby="about-title">
+          <p class="eyebrow"><span class="eyebrow-mark" aria-hidden="true"></span>Independent bilingual chat</p>
+          <h1 id="about-title">GPT Dream Chat</h1>
+          <p>A focused chat app for English and Thai conversations, with guest workspaces and optional accounts that keep saved account chats and preferences available across devices.</p>
+          <div class="hero-actions">
+            <a class="button button-primary" href="/">Open GPT Dream Chat</a>
+            <a class="button" href="/privacy.html">Read the privacy notes</a>
+          </div>
+          <div class="independent-note"><strong>Independent product.</strong> GPT Dream Chat is not affiliated with or endorsed by OpenAI. The GPT name here identifies this chat application; the public demo runs self-hosted Qwen language models on CPU servers.</div>
+        </section>
+
+        <section class="about-section" aria-labelledby="workspace-title">
+          <h2 id="workspace-title">Choose a workspace</h2>
+          <div class="feature-grid">
+            <article class="feature">
+              <h3>Guest</h3>
+              <p>Start without an account. This browser keeps its own guest history and settings. Signing in does not merge guest data into your account.</p>
+            </article>
+            <article class="feature">
+              <h3>Account</h3>
+              <p>Sign in with Google when enabled, or use an email address and password. Account chats, profile details, and preferences are available across devices.</p>
+            </article>
+            <article class="feature">
+              <h3>Temporary</h3>
+              <p>Temporary chats never appear in history or search. They expire after 24 hours and are removed during periodic cleanup.</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="about-section" aria-labelledby="how-title">
+          <h2 id="how-title">How it works</h2>
+          <div class="how-list">
+            <article class="how-item">
+              <h3>Chat in your browser</h3>
+              <p>The web app sends messages to a same-origin API and streams replies back to the conversation.</p>
+            </article>
+            <article class="how-item">
+              <h3>Keep a workspace</h3>
+              <p>The API stores guest and account workspace data in PostgreSQL. Guest sessions are browser-specific; signed-in workspaces follow the account.</p>
+            </article>
+            <article class="how-item">
+              <h3>Run a model</h3>
+              <p>The public demo runs self-hosted Qwen models through llama.cpp on CPU. The local demo uses deterministic sample replies.</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="about-section" aria-labelledby="limits-title">
+          <h2 id="limits-title">A few things to know</h2>
+          <div class="feature-grid">
+            <article class="feature">
+              <h3>Account recovery</h3>
+              <p>Email/password sign-in does not verify email ownership and has no password reset. Use a unique password between 12 and 128 characters.</p>
+            </article>
+            <article class="feature">
+              <h3>Data controls</h3>
+              <p>Export saved account or guest data, delete individual chats, and erase a guest session from Settings. Account deletion is handled by the service operator.</p>
+            </article>
+            <article class="feature">
+              <h3>Voice privacy</h3>
+              <p>Voice dictation and read-aloud use browser speech services. Depending on your browser, audio may be processed by a service configured on your device.</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="about-section" aria-labelledby="next-title">
+          <h2 id="next-title">Start a conversation</h2>
+          <p class="feature-copy">Try the public demo, or read how guest data, account information, voice tools, and retention work.</p>
+          <div class="hero-actions">
+            <a class="button button-primary" href="/">Launch GPT Dream Chat</a>
+            <a class="button" href="/privacy.html">Privacy</a>
+          </div>
+        </section>
+      </main>
+
+      <footer class="about-footer">
+        <span>GPT Dream Chat · independent bilingual chat</span>
+        <nav class="footer-links" aria-label="Footer navigation"><a href="/">Chat</a><a href="/privacy.html">Privacy</a></nav>
+      </footer>
+    </div>
+  </body>
+</html>

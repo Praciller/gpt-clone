@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { api, ApiError, readEventStream } from './api'
+import { api, ApiError, broadcastAuthChange, readEventStream } from './api'
 import { appendTextAttachment, LIVE_INPUT_BYTE_LIMIT } from './attachments'
 import { useConversationDrafts } from './useConversationDrafts'
 import { Icon } from './Icon'
 import { Composer } from './ChatComposer'
 import { Markdown } from './Markdown'
-import type { ConversationSummary, Message, Profile, Project, Session, TurnEvent, Usage } from './types'
+import type { AuthBootstrap, ConversationSummary, Message, Profile, Project, Session, TurnEvent, Usage, UserPreferences } from './types'
 import { Settings, type SettingsSection } from './Settings'
+import { AuthDialog } from './AuthDialog'
 
 type ThemeChoice = 'dark' | 'light' | 'system'
 type DraftUpdate = string | ((current: string) => string)
@@ -241,7 +242,7 @@ function TurnErrorNotice({
     <div className="turn-error" role="alert" data-testid="turn-limit-error">
       <div className="turn-error-icon"><Icon name="info" size={17} /></div>
       <div className="turn-error-copy">
-        <strong>{isTooLong ? 'This message is too long' : isGlobal ? 'Luma is temporarily at capacity' : `${affectedModel} is temporarily limited`}</strong>
+        <strong>{isTooLong ? 'This message is too long' : isGlobal ? 'The chat service is temporarily at capacity' : `${affectedModel} is temporarily limited`}</strong>
         <p>{error.detail}</p>
         {isTooLong ? (
           <p className="turn-error-meta">Shorten the text or remove part of the attached file, then send again. Your draft is still here.</p>
@@ -267,6 +268,11 @@ function TurnErrorNotice({
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null)
+  const [authBootstrap, setAuthBootstrap] = useState<AuthBootstrap | null>(null)
+  const user = authBootstrap?.user ?? null
+  const [authLoading, setAuthLoading] = useState(true)
+  const [authDialogOpen, setAuthDialogOpen] = useState(false)
+  const [preferences, setPreferences] = useState<UserPreferences | null>(null)
   const [profile, setProfile] = useState<Profile | null>(null)
   const [usage, setUsage] = useState<Usage | null>(null)
   const [projects, setProjects] = useState<Project[]>([])
@@ -330,10 +336,12 @@ export default function App() {
   const resolvedTheme = themeChoice === 'system' ? (systemDark ? 'dark' : 'light') : themeChoice
   const visibleConversationId = temporaryMode ? temporaryConversationId : activeConversationId
   const isTemporaryConversation = temporaryMode && Boolean(temporaryConversationId)
-  const readAloudEnabled = localStorage.getItem('luma-voice-read-aloud') === 'true'
+  const readAloudEnabled = user ? Boolean(preferences?.readAloudEnabled) : localStorage.getItem('luma-voice-read-aloud') === 'true'
+  const preferredVoiceName = user ? preferences?.voiceName ?? '' : localStorage.getItem('luma-voice-name') ?? ''
+  const preferredVoiceRate = user ? preferences?.voiceRate ?? 1 : Number(localStorage.getItem('luma-voice-rate') ?? '1')
   const canSpeakLatest = typeof window !== 'undefined' && 'speechSynthesis' in window && messages.some((message) => message.role === 'assistant' && message.content.trim())
 
-  const voiceInputEnabled = localStorage.getItem('luma-voice-input-enabled') !== 'false'
+  const voiceInputEnabled = user ? preferences?.voiceInputEnabled ?? true : localStorage.getItem('luma-voice-input-enabled') !== 'false'
   const voiceRecognitionSupported = typeof window !== 'undefined' && Boolean(
     (window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).SpeechRecognition
     || (window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).webkitSpeechRecognition,
@@ -344,6 +352,64 @@ export default function App() {
     setToast(message)
     window.setTimeout(() => setToast((current) => current === message ? '' : current), 3600)
   }, [])
+
+  const reloadWorkspace = useCallback(() => {
+    sessionReadyRef.current = false
+    api.clearWorkspace()
+    const stream = activeStreamRef.current
+    if (stream && !stream.terminal) {
+      stream.terminal = true
+      stream.controller.abort()
+    }
+    activeStreamRef.current = null
+    sendingRef.current = false
+    temporaryConversationRef.current = null
+    temporaryModeRef.current = false
+    temporaryGenerationRef.current += 1
+    activeIdRef.current = null
+    setAuthLoading(true)
+    setSession(null)
+    setAuthBootstrap(null)
+    setPreferences(null)
+    setProfile(null)
+    setUsage(null)
+    setProjects([])
+    setConversations([])
+    setMessages([])
+    setTemporaryConversationId(null)
+    setTemporaryMode(false)
+    setTemporaryDraft('')
+    setActiveConversationId(null)
+    setIsSending(false)
+    setStreamingConversationId(null)
+    setShowSettings(false)
+    setAuthDialogOpen(false)
+    setOpenPopover(null)
+    setToast('')
+    window.history.replaceState({}, '', '/')
+    document.documentElement.dataset.workspaceStale = 'true'
+    window.location.replace('/')
+  }, [])
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'luma-auth-change') reloadWorkspace()
+    }
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (event.persisted) document.documentElement.dataset.workspaceStale = 'true'
+    }
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) reloadWorkspace()
+    }
+    window.addEventListener('storage', onStorage)
+    window.addEventListener('pagehide', onPageHide)
+    window.addEventListener('pageshow', onPageShow)
+    return () => {
+      window.removeEventListener('storage', onStorage)
+      window.removeEventListener('pagehide', onPageHide)
+      window.removeEventListener('pageshow', onPageShow)
+    }
+  }, [reloadWorkspace])
 
   const clearTemporary = useCallback(() => {
     temporaryGenerationRef.current += 1
@@ -439,18 +505,17 @@ export default function App() {
   const refreshWorkspaceData = useCallback(async (alive: () => boolean = () => true) => {
     if (!sessionReadyRef.current) return
     const results = await Promise.allSettled([
-      api.getProfile().then((value) => { if (alive()) setProfile(value) }),
       api.getUsage().then((value) => { if (alive()) setUsage(value) }),
       api.getProjects().then((value) => { if (alive()) setProjects(value.projects) }),
     ])
-    const projectFailure = results[2]
+    const projectFailure = results[1]
     if (projectFailure.status === 'rejected' && alive()) setProjects([])
   }, [])
 
   useEffect(() => {
     document.documentElement.dataset.theme = resolvedTheme
-    localStorage.setItem('luma-theme', themeChoice)
-  }, [resolvedTheme, themeChoice])
+    if (!authLoading && !user) localStorage.setItem('luma-theme', themeChoice)
+  }, [authLoading, resolvedTheme, themeChoice, user])
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)')
@@ -463,22 +528,49 @@ export default function App() {
     let alive = true
     const routeId = conversationIdFromPath(window.location.pathname)
     const loadSequence = ++conversationLoadSequenceRef.current
+    sessionReadyRef.current = false
+    setAuthLoading(true)
+    setSessionError('')
     if (routeId) {
       activeIdRef.current = routeId
       setActiveConversationId(routeId)
       setIsLoadingConversation(true)
     }
 
-    api.getSession()
-      .then(async (result) => {
+    const bootstrap = async () => {
+      try {
+        const sessionResult = await api.getSession()
         if (!alive) return
-        sessionReadyRef.current = true
-        setSession(result)
-        const storedModel = localStorage.getItem('luma-model')
-        const availableModels = result.models?.length ? result.models : [result.model]
-        const nextModel = storedModel && availableModels.includes(storedModel) ? storedModel : result.model
+        setSession(sessionResult)
+
+        const authResult = await api.getAuth()
+        if (!alive) return
+        api.setWorkspace(authResult.user?.id ?? 'guest')
+        setAuthBootstrap(authResult)
+
+        const profilePromise = api.getProfile()
+        const preferencesPromise = authResult.user ? api.getPreferences() : Promise.resolve(null)
+        const [profileResult, preferencesResult] = await Promise.all([profilePromise, preferencesPromise])
+        if (!alive) return
+
+        setProfile(profileResult)
+        const availableModels = sessionResult.models?.length ? sessionResult.models : [sessionResult.model]
+        const savedGuestModel = localStorage.getItem('luma-model')
+        const nextModel = authResult.user
+          ? preferencesResult && availableModels.includes(preferencesResult.model) ? preferencesResult.model : sessionResult.model
+          : savedGuestModel && availableModels.includes(savedGuestModel) ? savedGuestModel : sessionResult.model
+        setPreferences(preferencesResult ? { ...preferencesResult, model: nextModel } : null)
         setSelectedModel(nextModel)
-        localStorage.setItem('luma-model', nextModel)
+        setThemeChoice(authResult.user
+          ? preferencesResult?.theme ?? 'dark'
+          : (() => {
+              const saved = localStorage.getItem('luma-theme')
+              return saved === 'light' || saved === 'system' ? saved : 'dark'
+            })())
+        if (!authResult.user) localStorage.setItem('luma-model', nextModel)
+
+        sessionReadyRef.current = true
+        setAuthLoading(false)
 
         const listPromise = api.getConversations()
           .then((list) => { if (alive) setConversations(sortedConversations(list.conversations)) })
@@ -502,10 +594,15 @@ export default function App() {
             })
           : Promise.resolve()
         await Promise.all([listPromise, conversationPromise, workspacePromise])
-      })
-      .catch((error: unknown) => {
-        if (alive) setSessionError(asError(error))
-      })
+      } catch (error) {
+        if (!alive) return
+        sessionReadyRef.current = false
+        setAuthLoading(false)
+        setSessionError(asError(error))
+      }
+    }
+
+    void bootstrap()
 
     const onPopState = () => navigate(conversationIdFromPath(window.location.pathname), true)
     window.addEventListener('popstate', onPopState)
@@ -969,10 +1066,8 @@ export default function App() {
     if (!content) return
     const utterance = new SpeechSynthesisUtterance(content)
     const voices = window.speechSynthesis.getVoices()
-    const preferredVoice = localStorage.getItem('luma-voice-name')
-    if (preferredVoice) utterance.voice = voices.find((voice) => voice.name === preferredVoice) ?? null
-    const rate = Number(localStorage.getItem('luma-voice-rate') ?? '1')
-    utterance.rate = Number.isFinite(rate) ? Math.min(2, Math.max(0.5, rate)) : 1
+    if (preferredVoiceName) utterance.voice = voices.find((voice) => voice.name === preferredVoiceName) ?? null
+    utterance.rate = Number.isFinite(preferredVoiceRate) ? Math.min(2, Math.max(0.5, preferredVoiceRate)) : 1
     window.speechSynthesis.cancel()
     window.speechSynthesis.speak(utterance)
     setVoicePanelOpen(false)
@@ -1025,40 +1120,51 @@ export default function App() {
   }
 
   const retrySession = () => {
-    setSessionError('')
-    api.getSession()
-      .then((result) => {
-        sessionReadyRef.current = true
-        setSession(result)
-        const availableModels = result.models?.length ? result.models : [result.model]
-        const savedModel = localStorage.getItem('luma-model')
-        const model = savedModel && availableModels.includes(savedModel) ? savedModel : result.model
-        setSelectedModel(model)
-        localStorage.setItem('luma-model', model)
-        void refreshConversations().catch((error: unknown) => setListError(asError(error)))
-        void refreshWorkspaceData()
-        const routeId = activeIdRef.current
-        if (routeId) {
-          const loadSequence = ++conversationLoadSequenceRef.current
-          setIsLoadingConversation(true)
-          void api.getConversation(routeId)
-            .then((conversation) => {
-              if (activeIdRef.current === routeId && conversationLoadSequenceRef.current === loadSequence) setMessages(conversation.messages)
-            })
-            .catch((error: unknown) => {
-              if (activeIdRef.current === routeId && conversationLoadSequenceRef.current === loadSequence) notify(asError(error))
-            })
-            .finally(() => {
-              if (activeIdRef.current === routeId && conversationLoadSequenceRef.current === loadSequence) setIsLoadingConversation(false)
-            })
-        }
-      })
-      .catch((error: unknown) => setSessionError(asError(error)))
+    window.location.replace('/')
   }
 
   const retryConversationList = () => {
     setListError('')
     void refreshConversations().catch((error: unknown) => setListError(asError(error)))
+  }
+
+  const refreshGoogleAuth = useCallback(async () => {
+    const current = await api.getAuth()
+    if (current.user) {
+      reloadWorkspace()
+      throw new Error('This browser is already signed in. Reloading your workspace.')
+    }
+    return current
+  }, [reloadWorkspace])
+
+  const finishAuthChange = useCallback(() => {
+    broadcastAuthChange()
+    reloadWorkspace()
+  }, [reloadWorkspace])
+
+  const submitAuth = useCallback(async (mode: 'login' | 'register', email: string, password: string) => {
+    if (mode === 'login') await api.login(email, password)
+    else await api.register(email, password)
+    finishAuthChange()
+  }, [finishAuthChange])
+
+  const submitGoogleAuth = useCallback(async (credential: string) => {
+    await api.loginWithGoogle(credential)
+    finishAuthChange()
+  }, [finishAuthChange])
+
+  const signOut = useCallback(async () => {
+    await api.logout()
+    finishAuthChange()
+  }, [finishAuthChange])
+
+  const acceptPreferences = (next: UserPreferences) => {
+    const models = session?.models?.length ? session.models : session ? [session.model] : []
+    const fallbackModel = session?.model && models.includes(session.model) ? session.model : models[0] ?? ''
+    const model = models.includes(next.model) ? next.model : fallbackModel
+    setPreferences({ ...next, model })
+    setSelectedModel(model)
+    setThemeChoice(next.theme)
   }
 
   const openSettings = (section: SettingsSection = 'account') => {
@@ -1133,7 +1239,7 @@ export default function App() {
 
   const currentTitle = isTemporaryConversation ? 'Temporary chat' : conversations.find((item) => item.id === activeConversationId)?.title
   const availableModels = session?.models?.length ? session.models : session ? [session.model] : []
-  const currentModel = selectedModel || session?.model || 'Luma'
+  const currentModel = selectedModel || session?.model || 'GPT'
   const alternateModel = turnError?.scope === 'model'
     ? availableModels.find((model) => model !== (turnError.model || currentModel))
     : undefined
@@ -1141,10 +1247,35 @@ export default function App() {
 
   const chooseModel = (model: string) => {
     setSelectedModel(model)
-    localStorage.setItem('luma-model', model)
+    if (user) {
+      void api.updatePreferences({ model })
+        .then(acceptPreferences)
+        .catch((error: unknown) => {
+          setSelectedModel(preferences?.model || session?.model || model)
+          notify(asError(error))
+        })
+    } else localStorage.setItem('luma-model', model)
     setTurnError(null)
     setOpenPopover(null)
     notify(`${shortModelLabel(model)} will be used for your next message.`)
+  }
+
+  if (authLoading) {
+    return <div className={`connection-state theme-${resolvedTheme}`} aria-label="Connecting to GPT">
+      <div className="connection-card"><div className="loading-mark"><LogoMark /><span className="loading-pulse" /></div><p>Loading your workspace…</p></div>
+    </div>
+  }
+
+  if (sessionError) {
+    return <div className={`connection-state theme-${resolvedTheme}`} role="alert">
+      <div className="connection-card"><LogoMark /><h1>Can’t load your workspace</h1><p>{sessionError}</p><button className="primary-button" type="button" onClick={retrySession}>Try again</button></div>
+    </div>
+  }
+
+  if (!session) {
+    return <div className={`connection-state theme-${resolvedTheme}`} aria-label="Connecting to GPT">
+      <div className="connection-card"><div className="loading-mark"><LogoMark /><span className="loading-pulse" /></div><p>Loading your workspace…</p></div>
+    </div>
   }
 
   if (showSettings && session) {
@@ -1159,11 +1290,18 @@ export default function App() {
       session={session}
       currentModel={currentModel}
       onHistoryChange={() => { void refreshConversations().catch((error: unknown) => notify(asError(error))) }}
+      user={user}
+      authLoading={authLoading}
+      preferences={preferences}
+      onPreferencesChange={acceptPreferences}
+      onSignOut={signOut}
     />
   }
 
-  const profileName = profile?.nickname?.trim() || profile?.displayName?.trim() || 'Guest'
-  const profileInitials = (profile?.displayName?.trim() || profile?.nickname?.trim() || 'G')
+  const profileName = user
+    ? profile?.displayName?.trim() || user.email.split('@')[0] || user.email
+    : profile?.nickname?.trim() || profile?.displayName?.trim() || 'Guest'
+  const profileInitials = (user?.email.split('@')[0] || profile?.displayName?.trim() || profile?.nickname?.trim() || 'G')
     .split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
   const profileUsage = usage?.models.find((item) => item.model === currentModel)
   const renderConversation = (conversation: ConversationSummary, marker?: 'pinned' | 'project') => (
@@ -1191,12 +1329,13 @@ export default function App() {
   )
 
   return (
+    <>
     <div className={`app-shell theme-${resolvedTheme}`}>
       {mobileNavOpen && <button className="mobile-scrim" type="button" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />}
       <aside className={`sidebar ${sidebarOpen ? 'sidebar-open' : 'sidebar-closed'} ${mobileNavOpen ? 'mobile-open' : ''}`} aria-label="Conversation sidebar">
         <div className="sidebar-top">
-          <button className="brand-button" type="button" onClick={() => navigate(null)} aria-label="Luma home">
-            <span>Luma</span><Icon className="brand-chevron" name="chevron" size={14} />
+          <button className="brand-button" type="button" onClick={() => navigate(null)} aria-label="GPT home">
+            <span>GPT</span><Icon className="brand-chevron" name="chevron" size={14} />
           </button>
           <div className="sidebar-top-actions">
             <button className="icon-button sidebar-icon" type="button" aria-label="Search conversations" title="Search conversations · Ctrl K" onClick={() => {
@@ -1245,7 +1384,7 @@ export default function App() {
             <button className="sidebar-nav-button" type="button" aria-haspopup="menu" aria-expanded={openPopover === 'more'} onClick={() => setOpenPopover((value) => value === 'more' ? null : 'more')} data-testid="more-nav">
               <Icon name="more" size={17} /><span>More</span><Icon className="nav-trailing" name="chevron" size={14} />
             </button>
-            {openPopover === 'more' && <div className="popover sidebar-action-menu" role="menu" aria-label="More Luma options">
+            {openPopover === 'more' && <div className="popover sidebar-action-menu" role="menu" aria-label="More GPT options">
               <button type="button" role="menuitem" onClick={() => openSettings('archived')}><Icon name="archive" size={16} />Archived chats</button>
               <button type="button" role="menuitem" onClick={() => openSettings('shortcuts')}><Icon name="keyboard" size={16} />Keyboard shortcuts</button>
               <button type="button" role="menuitem" onClick={() => openSettings('help')}><Icon name="info" size={16} />Help</button>
@@ -1334,12 +1473,13 @@ export default function App() {
           )}
           <button className="profile-button" type="button" aria-haspopup="menu" aria-expanded={openPopover === 'profile'} onClick={() => setOpenPopover((value) => value === 'profile' ? null : 'profile')} data-testid="profile-menu-trigger">
             <span className="profile-avatar">{profileInitials}</span>
-            <span className="profile-copy"><strong>{profileName}</strong><small>{profileUsage ? `${profileUsage.requests}/${profileUsage.requestLimit} requests · Guest` : session?.mode === 'demo' ? 'Guest · Demo mode' : 'Guest · Live session'}</small></span>
+            <span className="profile-copy"><strong>{profileName}</strong><small>{user ? user.email : profileUsage ? `${profileUsage.requests}/${profileUsage.requestLimit} requests · Guest` : session?.mode === 'demo' ? 'Guest · Demo mode' : 'Guest · Live session'}</small></span>
             <span className="usage-ring" style={{ '--usage-progress': `${profileUsage ? Math.min(100, profileUsage.requests / Math.max(1, profileUsage.requestLimit) * 100) : 0}%` } as CSSProperties} aria-label={profileUsage ? `${profileUsage.requests} of ${profileUsage.requestLimit} requests used` : 'Usage details'} />
           </button>
           {openPopover === 'profile' && (
             <div className="popover profile-menu" role="menu" data-testid="profile-menu">
-              <div className="profile-popover-account"><span className="profile-avatar">{profileInitials}</span><span><strong>{profileName}</strong><small>{session?.mode === 'demo' ? 'Guest · Demo mode' : 'Guest session'}</small></span></div>
+              <div className="profile-popover-account"><span className="profile-avatar">{profileInitials}</span><span><strong>{profileName}</strong><small>{user ? `${user.email} · ${user.provider === 'google' ? 'Google account' : 'Email account'}` : session?.mode === 'demo' ? 'Guest · Demo mode' : 'Guest session'}</small></span></div>
+              {!user && <button type="button" role="menuitem" className="auth-menu-action" onClick={() => { setOpenPopover(null); setAuthDialogOpen(true) }} data-testid="profile-sign-in"><Icon name="user" size={16} />Sign in to sync chats</button>}
               <button type="button" role="menuitem" onClick={() => openSettings('account')}><Icon name="user" size={16} />Profile</button>
               <button type="button" role="menuitem" onClick={() => openSettings('usage')}><Icon name="waveform" size={16} />Usage</button>
               <button type="button" role="menuitem" onClick={() => openSettings('personalization')}><Icon name="sparkle" size={16} />Personalization</button>
@@ -1349,6 +1489,7 @@ export default function App() {
               <button type="button" role="menuitem" onClick={() => openSettings('data')}><Icon name="settings" size={16} />Data &amp; privacy</button>
               <button type="button" role="menuitem" onClick={() => openSettings('help')}><Icon name="info" size={16} />Help</button>
               {profileUsage && <div className="profile-menu-note">{profileUsage.requests} of {profileUsage.requestLimit} requests · {profileUsage.reservedTokens.toLocaleString()} of {profileUsage.tokenLimit.toLocaleString()} tokens</div>}
+              {user && <><div className="profile-menu-divider" /><button type="button" role="menuitem" onClick={() => void signOut().catch((error: unknown) => notify(asError(error)))} data-testid="profile-sign-out"><Icon name="logout" size={16} />Sign out</button></>}
             </div>
           )}
         </div>
@@ -1369,6 +1510,8 @@ export default function App() {
           <div className="topbar-right">
             {currentTitle && <span className="topbar-conversation-title" title={currentTitle}>{currentTitle}</span>}
             {temporaryMode && <span className="temporary-status" role="status">Temporary · expires after 24 hours</span>}
+            {!user && <button className="topbar-sign-in" type="button" onClick={() => setAuthDialogOpen(true)} data-testid="sign-in-topbar">Sign in</button>}
+            {user && <span className="topbar-account-identity" title={user.email}>{user.email}</span>}
             <button className={`icon-button temporary-toggle ${temporaryMode ? 'is-active' : ''}`} type="button" aria-label={temporaryMode ? 'Leave temporary chat' : 'Start a temporary chat'} title={temporaryMode ? 'Leave temporary chat' : 'Start a temporary chat'} aria-pressed={temporaryMode} onClick={toggleTemporaryMode} data-testid="temporary-mode"><Icon name="glasses" size={19} /></button>
           </div>
         </header>
@@ -1376,13 +1519,13 @@ export default function App() {
         {sessionError ? (
           <div className="connection-state" role="alert">
             <div className="connection-card">
-              <LogoMark /><h1>Can’t connect to Luma</h1>
+              <LogoMark /><h1>Can’t connect to GPT</h1>
               <p>{sessionError}</p>
               <button className="primary-button" type="button" onClick={retrySession}>Try again</button>
             </div>
           </div>
         ) : !session ? (
-          <div className="connection-state" aria-label="Connecting to Luma"><div className="loading-mark"><LogoMark /><span className="loading-pulse" /></div></div>
+          <div className="connection-state" aria-label="Connecting to GPT"><div className="loading-mark"><LogoMark /><span className="loading-pulse" /></div></div>
         ) : visibleConversationId ? (
           <section className={`chat-stage chat-stage-conversation ${isTemporaryConversation ? 'is-temporary' : ''}`} aria-label={isTemporaryConversation ? 'Temporary conversation' : 'Conversation'}>
             <div className="conversation-scroll" ref={messageScrollRef} onScroll={(event) => {
@@ -1460,7 +1603,7 @@ export default function App() {
                 readAloudEnabled={readAloudEnabled}
                 onOpenVoiceSettings={() => openSettings('voice')}
               />
-              <p className="disclaimer">Luma can make mistakes. Avoid sharing passwords or payment details.</p>
+              <p className="disclaimer">GPT replies are generated by the selected model and can be inaccurate. Avoid sharing passwords or payment details.</p>
             </div>
           </section>
         ) : (
@@ -1517,7 +1660,7 @@ export default function App() {
                 ))}
               </div>
             </div>
-            <p className="disclaimer home-privacy-note">Luma can make mistakes. Avoid sharing passwords or payment details.</p>
+            <p className="disclaimer home-privacy-note">GPT is an independent chat interface powered by the selected model. Replies can be inaccurate; avoid sharing passwords or payment details.</p>
           </section>
         )}
       </main>
@@ -1584,5 +1727,14 @@ export default function App() {
 
       {toast && <div className="toast" role="status" aria-live="polite">{toast}</div>}
     </div>
+      {authDialogOpen && authBootstrap && !user && <AuthDialog
+        isLight={resolvedTheme === 'light'}
+        onClose={() => setAuthDialogOpen(false)}
+        onContinueAsGuest={() => setAuthDialogOpen(false)}
+        onRefreshGoogleConfig={refreshGoogleAuth}
+        onSubmit={submitAuth}
+        onGoogleCredential={submitGoogleAuth}
+      />}
+    </>
   )
 }

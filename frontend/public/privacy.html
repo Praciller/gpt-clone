@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#000000">
+    <meta name="description" content="How GPT Dream Chat handles account identity, chats, guest sessions, cookies, voice tools, and data controls.">
+    <title>Privacy · GPT Dream Chat</title>
+    <link rel="stylesheet" href="/legal.css">
+  </head>
+  <body>
+    <div class="site-shell">
+      <header class="site-header">
+        <a class="brand" href="/" aria-label="GPT Dream Chat home"><span class="brand-mark" aria-hidden="true">G</span><span>GPT Dream Chat</span></a>
+        <nav class="site-nav" aria-label="Main navigation">
+          <a href="/about.html">About</a>
+          <a class="nav-cta" href="/">Open chat</a>
+        </nav>
+      </header>
+
+      <main class="privacy-main">
+        <p class="eyebrow"><span class="eyebrow-mark" aria-hidden="true"></span>Privacy and data controls</p>
+        <h1>Privacy at GPT Dream Chat</h1>
+        <p class="privacy-intro">This page describes how the current service handles account identity, guest and account workspaces, model requests, browser voice tools, and data retention.</p>
+        <nav class="privacy-quick" aria-label="On this page">
+          <a href="#information">Information handled</a>
+          <a href="#google">Google sign-in</a>
+          <a href="#cookies">Cookies and request limits</a>
+          <a href="#models-voice">Models and voice</a>
+          <a href="#retention">Retention and deletion</a>
+          <a href="#controls">Your controls</a>
+        </nav>
+
+        <section class="privacy-section" id="information" aria-labelledby="information-title">
+          <h2 id="information-title">Information the service handles</h2>
+          <p>GPT Dream Chat is an independent application and is not affiliated with or endorsed by OpenAI. The public demo runs self-hosted Qwen models on CPU servers. The browser sends chat requests to this service’s API, which stores workspace data in PostgreSQL.</p>
+          <ul>
+            <li><strong>Guest workspace:</strong> a hash of a random session token, profile fields, projects, conversation metadata, and messages. Guest data belongs to that browser session.</li>
+            <li><strong>Account workspace:</strong> account email and sign-in provider, account profile and preferences, projects, conversations, and messages. Account chats and preferences are available across devices after sign-in.</li>
+            <li><strong>Service operation:</strong> model identifiers and live usage counters, hashed IP-derived quota keys, and hashed email/IP authentication-attempt keys used to enforce limits.</li>
+          </ul>
+        </section>
+
+        <section class="privacy-section" id="google" aria-labelledby="google-title">
+          <h2 id="google-title">Google and email sign-in</h2>
+          <h3>Google</h3>
+          <p>When Google sign-in is configured, the server verifies a Google identity token. The account record uses the Google subject identifier and the verified email address for identity. GPT Dream Chat does not ask for your Google password or request access to Gmail, Drive, contacts, or files.</p>
+          <h3>Email and password</h3>
+          <p>Email/password accounts store a normalized email address and an Argon2id password hash; the password is not stored as plain text. Passwords must contain 12–128 characters. Email ownership is not verified, no verification or password-reset emails are sent, and a self-service password reset is not available.</p>
+          <p>Google and email/password accounts are not automatically linked, even when they use the same email address. Guest data is not merged into an account when you sign in. Signing out revokes the current account-device credential and returns that browser to its separate guest workspace.</p>
+        </section>
+
+        <section class="privacy-section" id="cookies" aria-labelledby="cookies-title">
+          <h2 id="cookies-title">Cookies and request limits</h2>
+          <p>The app uses same-origin cookies for the guest session and signed-in account. They are HttpOnly and SameSite=Lax; the public HTTPS deployment marks them Secure. The database stores hashes of guest and account session tokens. Account sign-in credentials expire after their configured lifetime, which is 30 days by default, and logout revokes only that device’s credential. Google sign-in also uses a short-lived nonce cookie to protect the sign-in flow.</p>
+          <p>Rate limits use IP-derived keys, and email sign-in attempts are limited by email and IP. The quota tables keep hashed keys. Authentication attempt counters are purged after one day; live usage counters older than seven days are purged. The web server’s access log separately records the source IP, timestamp, HTTP method, URL path, response status, and response size. Its log format does not include query strings, request bodies, or cookie values. Docker rotates these logs by size; a fixed number of retention days is not configured.</p>
+        </section>
+
+        <section class="privacy-section" id="models-voice" aria-labelledby="models-title">
+          <h2 id="models-title">Chat models and voice tools</h2>
+          <p>On the public demo, chat prompts and relevant saved chat history are sent to the service’s private, self-hosted Qwen CPU model servers to produce a reply. The local demo uses deterministic sample responses. Model configuration is server-side.</p>
+          <p>For saved, non-temporary chats on live models, saved custom instructions are also sent with the request and count toward the context limit. Demo and Temporary chats do not include saved custom instructions.</p>
+          <p>Voice dictation uses the browser’s speech-recognition service. Depending on the browser, audio may be processed by a service configured on your device; GPT Dream Chat receives recognized text only after you send it. Read-aloud uses browser speech synthesis, and available voices or audio processing may involve remote services. The app sends no raw microphone recording to its chat API.</p>
+        </section>
+
+        <section class="privacy-section" id="retention" aria-labelledby="retention-title">
+          <h2 id="retention-title">Retention and deletion</h2>
+          <h3>Guest sessions</h3>
+          <p>Guest sessions expire after 30 days without activity. Activity extends the session deadline. Expired guest sessions and their workspace data are removed during periodic cleanup.</p>
+          <h3>Temporary chats</h3>
+          <p>Temporary chats never appear in history or search and are excluded from exports. They expire 24 hours after creation. The service removes expired temporary rows at startup and during hourly cleanup, so physical removal may happen after expiry.</p>
+          <h3>Account workspaces</h3>
+          <p>Account workspaces do not use the guest-session inactivity expiry. Full account deletion is handled by the service operator rather than an in-app control. To request account deletion or privacy support, contact the support email shown on this deployment’s Google sign-in consent screen. The operator removes the account workspace and credentials from the active database; some quota counters can remain until their daily cleanup.</p>
+          <div class="privacy-note"><strong>Backups:</strong> Database backups can retain deleted workspace data until those backup files are replaced or removed. Backups contain private conversation content and should be protected; the app does not expose a backup-retention schedule.</div>
+        </section>
+
+        <section class="privacy-section" id="controls" aria-labelledby="controls-title">
+          <h2 id="controls-title">Your controls</h2>
+          <ul>
+            <li>Settings can export the current guest or account profile, projects, saved conversation metadata, and messages as JSON. Temporary chats and credentials are excluded. The export is bounded; when the server marks it truncated, Settings warns that it is not a complete backup.</li>
+            <li>You can archive, restore, and permanently delete individual saved chats. Settings can erase a guest session after confirmation; there is no in-app account-erasure button.</li>
+            <li>Guest theme, model, and voice preferences are stored in that browser’s local storage. Signed-in preferences are stored with the account workspace. Clearing browser storage resets guest device-only preferences.</li>
+          </ul>
+          <p>The export is limited by server caps, including 5 MiB, 100 conversations, 10,000 messages, 200 messages per chat, and 100 KB per message. Keep downloaded exports and backups somewhere private.</p>
+        </section>
+
+        <p class="privacy-updated">Questions or account deletion requests: use the support email shown on the Google sign-in consent screen for this deployment.</p>
+      </main>
+
+      <footer class="about-footer">
+        <span>GPT Dream Chat · independent bilingual chat</span>
+        <nav class="footer-links" aria-label="Footer navigation"><a href="/">Chat</a><a href="/about.html">About</a></nav>
+      </footer>
+    </div>
+  </body>
+</html>

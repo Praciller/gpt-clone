@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { api, ApiError } from './api'
 import { Icon } from './Icon'
-import type { ConversationSummary, Profile, Session, Usage } from './types'
+import type { AuthUser, ConversationSummary, Profile, Session, Usage, UserPreferences } from './types'
 import './settings.css'
 
 export type SettingsSection =
@@ -29,6 +29,11 @@ type SettingsProps = {
   session: Session
   currentModel: string
   onHistoryChange: () => void
+  user: AuthUser | null
+  authLoading: boolean
+  preferences: UserPreferences | null
+  onPreferencesChange: (preferences: UserPreferences) => void
+  onSignOut: () => Promise<void>
 }
 
 type SectionInfo = {
@@ -62,10 +67,6 @@ const sections: { heading: string; items: SectionInfo[] }[] = [
   },
   { heading: 'Support', items: [{ id: 'help', label: 'Help', icon: 'info', keywords: 'support guide faq how to' }] },
 ]
-
-function displayName(profile: Profile) {
-  return profile.displayName.trim() || 'Guest'
-}
 
 function initials(name: string) {
   return name.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]?.toUpperCase()).join('') || 'G'
@@ -101,7 +102,7 @@ function SettingsRow({ label, description, children }: { label: string; descript
   )
 }
 
-function Toggle({ checked, label, onChange, testId }: { checked: boolean; label: string; onChange: (value: boolean) => void; testId: string }) {
+function Toggle({ checked, label, onChange, testId, disabled = false }: { checked: boolean; label: string; onChange: (value: boolean) => void; testId: string; disabled?: boolean }) {
   return (
     <button
       className={`settings-switch ${checked ? 'is-on' : ''}`}
@@ -110,6 +111,7 @@ function Toggle({ checked, label, onChange, testId }: { checked: boolean; label:
       aria-checked={checked}
       aria-label={label}
       onClick={() => onChange(!checked)}
+      disabled={disabled}
       data-testid={testId}
     >
       <span />
@@ -128,6 +130,11 @@ export function Settings({
   session,
   currentModel,
   onHistoryChange,
+  user,
+  authLoading,
+  preferences,
+  onPreferencesChange,
+  onSignOut,
 }: SettingsProps) {
   const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection)
   const [searchQuery, setSearchQuery] = useState('')
@@ -145,22 +152,40 @@ export function Settings({
   const [exportBusy, setExportBusy] = useState(false)
   const [eraseDialogOpen, setEraseDialogOpen] = useState(false)
   const [eraseBusy, setEraseBusy] = useState(false)
+  const [signOutBusy, setSignOutBusy] = useState(false)
+  const [signOutError, setSignOutError] = useState('')
   const [dataError, setDataError] = useState('')
   const [dataNotice, setDataNotice] = useState('')
   const [dataWarning, setDataWarning] = useState('')
-  const [voiceInputEnabled, setVoiceInputEnabled] = useState(() => localStorage.getItem('luma-voice-input-enabled') !== 'false')
-  const [readAloudEnabled, setReadAloudEnabled] = useState(() => localStorage.getItem('luma-voice-read-aloud') === 'true')
-  const [voiceName, setVoiceName] = useState(() => localStorage.getItem('luma-voice-name') ?? '')
-  const [voiceRate, setVoiceRate] = useState(() => {
-    const value = Number(localStorage.getItem('luma-voice-rate') ?? '1')
-    return Number.isFinite(value) ? Math.min(1.25, Math.max(0.75, value)) : 1
-  })
+  const [voiceInputEnabled, setVoiceInputEnabled] = useState(true)
+  const [readAloudEnabled, setReadAloudEnabled] = useState(false)
+  const [voiceName, setVoiceName] = useState('')
+  const [voiceRate, setVoiceRate] = useState(1)
+  const [hydratedPreferencesFor, setHydratedPreferencesFor] = useState<string | null>(null)
+  const [preferencesBusy, setPreferencesBusy] = useState(false)
+  const [preferencesError, setPreferencesError] = useState('')
+  const [preferencesNotice, setPreferencesNotice] = useState('')
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([])
   const [previewingVoice, setPreviewingVoice] = useState(false)
+  const voiceRateNeedsSave = useRef(false)
+  const voiceRateCommitStarted = useRef(false)
   const searchRef = useRef<HTMLInputElement>(null)
   const contentRef = useRef<HTMLElement>(null)
   const dialogCancelRef = useRef<HTMLButtonElement>(null)
   const effectiveProfile = profile ?? emptyProfile
+  const isSignedIn = user !== null
+  const settingsReady = !authLoading && (isSignedIn
+    ? preferences !== null && hydratedPreferencesFor === `user:${user.id}`
+    : hydratedPreferencesFor === 'guest')
+  const selectedTheme = isSignedIn ? preferences?.theme ?? 'system' : theme
+  const selectedModel = isSignedIn && preferences?.model && session.models.includes(preferences.model)
+    ? preferences.model
+    : currentModel
+  const selectedVoiceInput = isSignedIn ? preferences?.voiceInputEnabled ?? voiceInputEnabled : voiceInputEnabled
+  const selectedReadAloud = isSignedIn ? preferences?.readAloudEnabled ?? readAloudEnabled : readAloudEnabled
+  const selectedVoiceName = isSignedIn ? preferences?.voiceName ?? voiceName : voiceName
+  const selectedVoiceRate = isSignedIn && !voiceRateNeedsSave.current && preferences ? preferences.voiceRate : voiceRate
+  const preferenceControlsDisabled = !settingsReady || preferencesBusy
   const isProfileDirty = profileDraft.displayName !== effectiveProfile.displayName
     || profileDraft.nickname !== effectiveProfile.nickname
     || profileDraft.customInstructions !== effectiveProfile.customInstructions
@@ -168,6 +193,29 @@ export function Settings({
   useEffect(() => {
     setProfileDraft(profile ?? emptyProfile)
   }, [profile])
+
+  useEffect(() => {
+    if (authLoading) return
+    if (user && preferences) {
+      setVoiceInputEnabled(preferences.voiceInputEnabled)
+      setReadAloudEnabled(preferences.readAloudEnabled)
+      setVoiceName(preferences.voiceName)
+      setVoiceRate(preferences.voiceRate)
+      voiceRateNeedsSave.current = false
+      setHydratedPreferencesFor(`user:${user.id}`)
+      return
+    }
+    if (!user) {
+      const rate = Number(localStorage.getItem('luma-voice-rate') ?? '1')
+      setVoiceInputEnabled(localStorage.getItem('luma-voice-input-enabled') !== 'false')
+      setReadAloudEnabled(localStorage.getItem('luma-voice-read-aloud') === 'true')
+      setVoiceName(localStorage.getItem('luma-voice-name') ?? '')
+      setVoiceRate(Number.isFinite(rate) ? Math.min(1.25, Math.max(0.75, rate)) : 1)
+      setHydratedPreferencesFor('guest')
+    } else {
+      setHydratedPreferencesFor(null)
+    }
+  }, [authLoading, user?.id, preferences])
 
   useEffect(() => {
     setActiveSection(initialSection)
@@ -235,6 +283,7 @@ export function Settings({
   }, [searchQuery])
 
   const saveProfile = async (patch: Partial<Profile>, savedMessage: string) => {
+    if (!settingsReady || !profile) return false
     setProfileBusy(true)
     setProfileError('')
     setProfileNotice('')
@@ -262,33 +311,106 @@ export function Settings({
     void saveProfile({ nickname: profileDraft.nickname, customInstructions: profileDraft.customInstructions }, 'Personalization saved.')
   }
 
+  const savePreferences = async (patch: Partial<UserPreferences>, savedMessage = 'Preference saved.') => {
+    if (!user || !settingsReady) {
+      if (patch.voiceRate !== undefined) voiceRateCommitStarted.current = false
+      return false
+    }
+    setPreferencesBusy(true)
+    setPreferencesError('')
+    setPreferencesNotice('')
+    try {
+      const result = await api.updatePreferences(patch)
+      onPreferencesChange(result)
+      setVoiceInputEnabled(result.voiceInputEnabled)
+      setReadAloudEnabled(result.readAloudEnabled)
+      setVoiceName(result.voiceName)
+      setVoiceRate(result.voiceRate)
+      if (patch.voiceRate !== undefined) voiceRateNeedsSave.current = false
+      setPreferencesNotice(savedMessage)
+      return true
+    } catch {
+      if (patch.voiceRate !== undefined) {
+        voiceRateNeedsSave.current = false
+        if (preferences) setVoiceRate(preferences.voiceRate)
+      }
+      setPreferencesError('Your account preferences could not be saved. Try again.')
+      return false
+    } finally {
+      if (patch.voiceRate !== undefined) voiceRateCommitStarted.current = false
+      setPreferencesBusy(false)
+    }
+  }
+
   const changeVoiceInput = (enabled: boolean) => {
+    if (user) {
+      void savePreferences({ voiceInputEnabled: enabled }, 'Voice input preference saved.')
+      return
+    }
     setVoiceInputEnabled(enabled)
     localStorage.setItem('luma-voice-input-enabled', String(enabled))
   }
 
   const changeReadAloud = (enabled: boolean) => {
+    if (user) {
+      void savePreferences({ readAloudEnabled: enabled }, 'Read-aloud preference saved.')
+      return
+    }
     setReadAloudEnabled(enabled)
     localStorage.setItem('luma-voice-read-aloud', String(enabled))
   }
 
   const changeVoiceName = (value: string) => {
+    if (user) {
+      void savePreferences({ voiceName: value }, 'Read-aloud voice saved.')
+      return
+    }
     setVoiceName(value)
     localStorage.setItem('luma-voice-name', value)
   }
 
   const changeVoiceRate = (value: number) => {
     setVoiceRate(value)
+    if (user) {
+      voiceRateNeedsSave.current = true
+      return
+    }
     localStorage.setItem('luma-voice-rate', String(value))
+  }
+
+  const commitVoiceRate = (value: number) => {
+    if (!user || !voiceRateNeedsSave.current || voiceRateCommitStarted.current) return
+    voiceRateCommitStarted.current = true
+    void savePreferences({ voiceRate: value }, 'Speaking speed saved.')
+  }
+
+  const changeTheme = (value: SettingsTheme) => {
+    if (user) void savePreferences({ theme: value }, 'Appearance preference saved.')
+    else onThemeChange(value)
+  }
+
+  const changeModel = (value: string) => {
+    if (user) void savePreferences({ model: value }, 'Default model saved.')
+  }
+
+  const signOut = async () => {
+    setSignOutBusy(true)
+    setSignOutError('')
+    try {
+      await onSignOut()
+    } catch {
+      setSignOutError('You could not be signed out. Try again.')
+      setSignOutBusy(false)
+    }
   }
 
   const previewVoice = () => {
     if (!('speechSynthesis' in window)) return
     window.speechSynthesis.cancel()
     const utterance = new SpeechSynthesisUtterance('Hello, this is a preview of your voice settings.')
-    const selectedVoice = availableVoices.find((voice) => voice.name === voiceName)
+    const selectedVoice = availableVoices.find((voice) => voice.name === selectedVoiceName)
     if (selectedVoice) utterance.voice = selectedVoice
-    utterance.rate = voiceRate
+    utterance.rate = selectedVoiceRate
     utterance.onstart = () => setPreviewingVoice(true)
     utterance.onend = () => setPreviewingVoice(false)
     utterance.onerror = () => setPreviewingVoice(false)
@@ -344,7 +466,7 @@ export function Settings({
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
-      link.download = 'luma-data-export.json'
+      link.download = 'gpt-data-export.json'
       document.body.append(link)
       link.click()
       link.remove()
@@ -359,6 +481,7 @@ export function Settings({
   }
 
   const eraseSession = async () => {
+    if (user || !settingsReady) return
     setEraseBusy(true)
     setDataError('')
     try {
@@ -396,10 +519,10 @@ export function Settings({
     }
   }
 
-  const currentProfileName = displayName(effectiveProfile)
+  const currentProfileName = effectiveProfile.displayName.trim() || user?.email || 'Guest'
 
   return (
-    <div className="settings-screen" data-testid="settings-screen">
+      <div className="settings-screen" data-testid="settings-screen">
       <aside className="settings-sidebar" aria-label="Settings sidebar">
         <button className="settings-back-button" type="button" onClick={onClose} data-testid="settings-back">
           <span aria-hidden="true">←</span><span>Back to app</span>
@@ -442,18 +565,21 @@ export function Settings({
             <p className="settings-search-empty">No settings match “{searchQuery}”.</p>
           )}
         </nav>
-        <p className="settings-sidebar-footnote">Luma · Personal workspace</p>
+        <p className="settings-sidebar-footnote">GPT · Personal workspace</p>
       </aside>
 
       <main className="settings-main" ref={contentRef}>
         <div className="settings-content" id="settings-main-content">
+          {!settingsReady && <p className="settings-muted" role="status">Loading account preferences…</p>}
+          {preferencesError && <ErrorNote>{preferencesError}</ErrorNote>}
+          {preferencesNotice && <Notice>{preferencesNotice}</Notice>}
           {activeSection === 'account' && (
             <section className="settings-page" id="settings-section-account" aria-labelledby="settings-title-account" data-testid="settings-section-account">
               <header className="settings-page-header"><h1 id="settings-title-account">Account</h1><p>Review your account details</p></header>
               <div className="settings-section-block">
                 <h2>Details</h2>
                 <form onSubmit={saveDisplayName}>
-                  <SettingsRow label="Name" description="The name shown in your Luma workspace">
+                  <SettingsRow label="Name" description="The name shown in your GPT workspace">
                     {editingDisplayName ? (
                       <div className="settings-edit-control">
                         <input
@@ -470,8 +596,8 @@ export function Settings({
                           autoFocus
                           data-testid="profile-display-name"
                         />
-                        {profileDraft.displayName !== effectiveProfile.displayName && <button className="settings-save-inline" type="submit" disabled={profileBusy} data-testid="settings-save-display-name">{profileBusy ? 'Saving…' : 'Save'}</button>}
-                        <button className="settings-cancel-inline" type="button" onClick={() => {
+                        {profileDraft.displayName !== effectiveProfile.displayName && <button className="settings-save-inline" type="submit" disabled={!settingsReady || profileBusy} data-testid="settings-save-display-name">{profileBusy ? 'Saving…' : 'Save'}</button>}
+                          <button className="settings-cancel-inline" type="button" onClick={() => {
                           setProfileDraft((current) => ({ ...current, displayName: effectiveProfile.displayName }))
                           setEditingDisplayName(false)
                           setProfileError('')
@@ -480,47 +606,71 @@ export function Settings({
                     ) : (
                       <div className="settings-display-name-control">
                         <span className="settings-value">{profileDraft.displayName || 'Not set'}</span>
-                        {profile && <button className="settings-edit-button" type="button" aria-label="Edit display name" onClick={() => setEditingDisplayName(true)} data-testid="settings-edit-display-name"><Icon name="edit" size={17} strokeWidth={1.6} /></button>}
+                        {profile && <button className="settings-edit-button" type="button" aria-label="Edit display name" onClick={() => setEditingDisplayName(true)} disabled={!settingsReady} data-testid="settings-edit-display-name"><Icon name="edit" size={17} strokeWidth={1.6} /></button>}
                       </div>
                     )}
                   </SettingsRow>
                 </form>
-                <SettingsRow label="Plan" description="Guest access with no account billing or paid subscription">
-                  <span className="settings-value-badge">Guest</span>
-                </SettingsRow>
+                {user ? (
+                  <>
+                    <SettingsRow label="Email" description="The email address associated with this account">
+                      <span className="settings-value" data-testid="settings-account-email">{user.email}</span>
+                    </SettingsRow>
+                    <SettingsRow label="Sign-in method" description={user.provider === 'email' ? 'Email and password. Email ownership is not verified.' : 'Google sign-in'}>
+                      <span className="settings-value-badge" data-testid="settings-account-provider">{user.provider === 'email' ? 'Email and password' : 'Google'}</span>
+                    </SettingsRow>
+                  </>
+                ) : (
+                  <SettingsRow label="Plan" description="Guest access with no account billing or paid subscription">
+                    <span className="settings-value-badge">Guest</span>
+                  </SettingsRow>
+                )}
                 <SettingsRow label="Session mode" description="Replies come from the local demo service or a private model">
                   <span className="settings-value">{session.mode}</span>
                 </SettingsRow>
-                <SettingsRow label="Current model" description="Model selected for your next message">
-                  <span className="settings-value settings-model-value">{currentModel}</span>
+                <SettingsRow label="Current model" description={user ? 'Default model used for your next message across devices' : 'Model selected for your next message'}>
+                  {user ? (
+                    <select className="settings-select" value={selectedModel} onChange={(event) => changeModel(event.target.value)} disabled={preferenceControlsDisabled || session.models.length === 0} aria-label="Default model" data-testid="settings-model-select">
+                      {!selectedModel && <option value="">Loading…</option>}
+                      {session.models.map((model) => <option key={model} value={model}>{model}</option>)}
+                    </select>
+                  ) : <span className="settings-value settings-model-value">{currentModel}</span>}
                 </SettingsRow>
                 <SettingsRow label="Available models" description="Models available in the composer">
                   <span className="settings-value">{session.models.length ? session.models.length : 1}</span>
                 </SettingsRow>
               </div>
-              <div className="settings-section-block settings-danger-block">
+              {settingsReady && <div className="settings-section-block settings-danger-block">
                 <h2>Account actions</h2>
-                <SettingsRow label="Delete guest session" description="Permanently erase this profile, its conversations, and messages.">
-                  <button className="settings-danger-text-action" type="button" onClick={() => jumpTo('data')} data-testid="settings-account-data-link">Data controls <span aria-hidden="true">↗</span></button>
-                </SettingsRow>
-              </div>
+                {user ? (
+                  <SettingsRow label="Sign out on this device" description="Signing out returns this device to its existing guest session. Account and guest data are not merged.">
+                    <button className="settings-secondary-button" type="button" onClick={() => void signOut()} disabled={signOutBusy || !settingsReady} data-testid="settings-sign-out">{signOutBusy ? 'Signing out…' : 'Sign out'}</button>
+                  </SettingsRow>
+                ) : (
+                  <SettingsRow label="Delete guest session" description="Permanently erase this profile, its conversations, and messages.">
+                    <button className="settings-danger-text-action" type="button" onClick={() => jumpTo('data')} data-testid="settings-account-data-link">Data controls <span aria-hidden="true">↗</span></button>
+                  </SettingsRow>
+                )}
+              </div>}
+              {user && <div className="settings-callout"><Icon name="info" size={17} /><p>Email ownership is not verified for email/password sign-in, and password reset is not available. Google and email accounts are not automatically linked, and guest history is not merged into an account.</p></div>}
               {profileError && <ErrorNote>{profileError}</ErrorNote>}
               {profileNotice && <Notice>{profileNotice}</Notice>}
+              {signOutError && <ErrorNote>{signOutError}</ErrorNote>}
             </section>
           )}
 
           {activeSection === 'general' && (
             <section className="settings-page" id="settings-section-general" aria-labelledby="settings-title-general" data-testid="settings-section-general">
-              <header className="settings-page-header"><h1 id="settings-title-general">General</h1><p>How Luma works in this browser</p></header>
+              <header className="settings-page-header"><h1 id="settings-title-general">General</h1><p>How GPT works {user ? 'with your account' : 'in this browser'}</p></header>
               <div className="settings-section-block">
                 <h2>Conversation behavior</h2>
                 <SettingsRow label="Send a message" description="Press Enter to send. Press Shift + Enter to add a new line.">
                   <button className="settings-text-action" type="button" onClick={() => jumpTo('shortcuts')}>View shortcuts <span aria-hidden="true">↗</span></button>
                 </SettingsRow>
-                <SettingsRow label="History" description="Saved chats remain in this guest session. Temporary chats expire after 24 hours and are physically purged periodically.">
+                <SettingsRow label="History" description={`${user ? 'Your account history is available across devices.' : 'Saved chats remain in this guest session.'} Temporary chats expire after 24 hours and are physically purged periodically.`}>
                   <button className="settings-text-action" type="button" onClick={() => jumpTo('archived')}>Manage archived chats <span aria-hidden="true">↗</span></button>
                 </SettingsRow>
-                <SettingsRow label="Privacy controls" description="Download your data or erase this guest session at any time.">
+                <SettingsRow label="Privacy controls" description={user ? 'Download your account data or sign out on this device.' : 'Download your data or erase this guest session at any time.'}>
                   <button className="settings-text-action" type="button" onClick={() => jumpTo('data')}>Open data controls <span aria-hidden="true">↗</span></button>
                 </SettingsRow>
               </div>
@@ -529,10 +679,10 @@ export function Settings({
 
           {activeSection === 'appearance' && (
             <section className="settings-page" id="settings-section-appearance" aria-labelledby="settings-title-appearance" data-testid="settings-section-appearance">
-              <header className="settings-page-header"><h1 id="settings-title-appearance">Appearance</h1><p>Choose how Luma looks on this device</p></header>
+              <header className="settings-page-header"><h1 id="settings-title-appearance">Appearance</h1><p>{user ? 'Choose how GPT looks across your signed-in devices' : 'Choose how GPT looks on this device'}</p></header>
               <div className="settings-section-block">
                 <h2>Theme</h2>
-                <p className="settings-section-intro">Your preference is saved in this browser.</p>
+                <p className="settings-section-intro">{user ? 'Your preference is saved to your account.' : 'Your preference is saved in this browser.'}</p>
                 <div className="settings-theme-options" role="radiogroup" aria-label="Theme">
                   {([
                     ['light', 'Light', 'sun', 'A bright interface for well-lit spaces.'],
@@ -540,13 +690,14 @@ export function Settings({
                     ['system', 'System', 'monitor', 'Follow your device appearance setting.'],
                   ] as const).map(([value, label, icon, description]) => (
                     <button
-                      className={`settings-theme-choice ${theme === value ? 'is-selected' : ''}`}
+                      className={`settings-theme-choice ${selectedTheme === value ? 'is-selected' : ''}`}
                       type="button"
                       role="radio"
-                      aria-checked={theme === value}
+                      aria-checked={selectedTheme === value}
                       key={value}
-                      onClick={() => onThemeChange(value)}
+                      onClick={() => changeTheme(value)}
                       data-testid={`settings-theme-${value}`}
+                      disabled={preferenceControlsDisabled}
                     >
                       <span className="settings-theme-icon"><Icon name={icon} size={19} /></span>
                       <span className="settings-theme-copy"><strong>{label}</strong><small>{description}</small></span>
@@ -564,23 +715,24 @@ export function Settings({
               <div className="settings-section-block">
                 <h2>Voice input</h2>
                 <SettingsRow label="Use voice input" description="Show the microphone control when your browser supports speech recognition.">
-                  <Toggle checked={voiceInputEnabled} label="Use voice input" onChange={changeVoiceInput} testId="settings-voice-input" />
+                  <Toggle checked={selectedVoiceInput} label="Use voice input" onChange={changeVoiceInput} testId="settings-voice-input" disabled={preferenceControlsDisabled} />
                 </SettingsRow>
-                <div className="settings-callout"><Icon name="info" size={17} /><p>Voice input uses your browser’s speech recognition. Your browser may process audio using its configured speech service; Luma receives recognized text only after you send the message.</p></div>
+                <div className="settings-callout"><Icon name="info" size={17} /><p>Voice input uses your browser’s speech recognition. Your browser may process audio using its configured speech service; GPT receives recognized text only after you send the message.</p></div>
               </div>
               <div className="settings-section-block">
                 <h2>Read aloud</h2>
                 <SettingsRow label="Read responses aloud" description="Use browser speech synthesis for replies; voice availability and processing depend on your browser and device.">
-                  <Toggle checked={readAloudEnabled} label="Read responses aloud" onChange={changeReadAloud} testId="settings-voice-read-aloud" />
+                  <Toggle checked={selectedReadAloud} label="Read responses aloud" onChange={changeReadAloud} testId="settings-voice-read-aloud" disabled={preferenceControlsDisabled} />
                 </SettingsRow>
                 <SettingsRow label="Voice" description="Choose a voice available on this device">
-                  <select className="settings-select" value={voiceName} onChange={(event) => changeVoiceName(event.target.value)} disabled={!('speechSynthesis' in window)} aria-label="Read-aloud voice" data-testid="settings-voice-select">
+                  <select className="settings-select" value={selectedVoiceName} onChange={(event) => changeVoiceName(event.target.value)} disabled={preferenceControlsDisabled || !('speechSynthesis' in window)} aria-label="Read-aloud voice" data-testid="settings-voice-select">
                     <option value="">System default</option>
+                    {selectedVoiceName && !availableVoices.some((voice) => voice.name === selectedVoiceName) && <option value={selectedVoiceName}>{selectedVoiceName} · unavailable on this device</option>}
                     {availableVoices.map((voice) => <option key={`${voice.name}-${voice.lang}`} value={voice.name}>{voice.name} · {voice.lang}</option>)}
                   </select>
                 </SettingsRow>
-                <SettingsRow label="Speaking speed" description={`${voiceRate.toFixed(2)}× normal speed`}>
-                  <div className="settings-range-control"><span>Slower</span><input type="range" min="0.75" max="1.25" step="0.05" value={voiceRate} onChange={(event) => changeVoiceRate(Number(event.target.value))} aria-label="Speaking speed" data-testid="settings-voice-rate" /><span>Faster</span></div>
+                <SettingsRow label="Speaking speed" description={`${selectedVoiceRate.toFixed(2)}× normal speed`}>
+                  <div className="settings-range-control"><span>Slower</span><input type="range" min="0.75" max="1.25" step="0.05" value={selectedVoiceRate} disabled={preferenceControlsDisabled} onChange={(event) => changeVoiceRate(Number(event.target.value))} onPointerUp={(event) => commitVoiceRate(event.currentTarget.valueAsNumber)} onKeyUp={(event) => commitVoiceRate(event.currentTarget.valueAsNumber)} onBlur={(event) => commitVoiceRate(event.currentTarget.valueAsNumber)} aria-label="Speaking speed" data-testid="settings-voice-rate" /><span>Faster</span></div>
                 </SettingsRow>
                 <div className="settings-voice-preview-row">
                   <p>{'speechSynthesis' in window ? 'Preview your selected voice and speed.' : 'Speech synthesis is not available in this browser.'}</p>
@@ -594,13 +746,13 @@ export function Settings({
 
           {activeSection === 'personalization' && (
             <section className="settings-page" id="settings-section-personalization" aria-labelledby="settings-title-personalization" data-testid="settings-section-personalization">
-              <header className="settings-page-header"><h1 id="settings-title-personalization">Personalization</h1><p>Help Luma address you and follow your preferences</p></header>
+              <header className="settings-page-header"><h1 id="settings-title-personalization">Personalization</h1><p>Help GPT address you and follow your preferences</p></header>
               <form className="settings-form" onSubmit={savePersonalization}>
                 <div className="settings-section-block">
                   <h2>About you</h2>
                   <div className="settings-form-field">
                     <label htmlFor="profile-nickname">Nickname</label>
-                    <p>What should Luma call you?</p>
+                    <p>What should GPT call you?</p>
                     <input
                       id="profile-nickname"
                       type="text"
@@ -611,6 +763,7 @@ export function Settings({
                         setProfileNotice('')
                       }}
                       placeholder="Add a nickname"
+                        disabled={!settingsReady}
                       data-testid="profile-nickname"
                     />
                     <span className="settings-character-count">{profileDraft.nickname.length}/32</span>
@@ -628,6 +781,7 @@ export function Settings({
                         setProfileNotice('')
                       }}
                       placeholder="For example: Keep answers concise and explain technical terms."
+                        disabled={!settingsReady}
                       data-testid="profile-instructions"
                     />
                     <span className="settings-character-count">{profileDraft.customInstructions.length}/300</span>
@@ -636,7 +790,7 @@ export function Settings({
                 {profileError && <ErrorNote>{profileError}</ErrorNote>}
                 {profileNotice && <Notice>{profileNotice}</Notice>}
                 {isProfileDirty && <div className="settings-form-actions">
-                  <button className="settings-primary-button" type="submit" disabled={!profile || profileBusy} data-testid="settings-save-profile">{profileBusy ? 'Saving…' : 'Save changes'}</button>
+                  <button className="settings-primary-button" type="submit" disabled={!settingsReady || !profile || profileBusy} data-testid="settings-save-profile">{profileBusy ? 'Saving…' : 'Save changes'}</button>
                 </div>}
               </form>
             </section>
@@ -644,7 +798,7 @@ export function Settings({
 
           {activeSection === 'shortcuts' && (
             <section className="settings-page" id="settings-section-shortcuts" aria-labelledby="settings-title-shortcuts" data-testid="settings-section-shortcuts">
-              <header className="settings-page-header"><h1 id="settings-title-shortcuts">Keyboard shortcuts</h1><p>Use Luma without reaching for the mouse</p></header>
+              <header className="settings-page-header"><h1 id="settings-title-shortcuts">Keyboard shortcuts</h1><p>Use GPT without reaching for the mouse</p></header>
               <div className="settings-section-block">
                 <h2>Shortcuts</h2>
                 <div className="settings-shortcut-list">
@@ -720,20 +874,20 @@ export function Settings({
 
           {activeSection === 'data' && (
             <section className="settings-page" id="settings-section-data" aria-labelledby="settings-title-data" data-testid="settings-section-data">
-              <header className="settings-page-header"><h1 id="settings-title-data">Data controls</h1><p>Download a copy or erase this guest session</p></header>
+              <header className="settings-page-header"><h1 id="settings-title-data">Data controls</h1><p>{user ? 'Download a copy of your account data' : 'Download a copy or erase this guest session'}</p></header>
               <div className="settings-section-block">
                 <h2>Your data</h2>
-                <SettingsRow label="Export data" description="Download your profile, conversations, and messages as a JSON file.">
-                  <button className="settings-secondary-button" type="button" onClick={() => void exportData()} disabled={exportBusy} data-testid="settings-export"><Icon name="file" size={16} />{exportBusy ? 'Preparing…' : 'Export'}</button>
+                <SettingsRow label="Export data" description={`Download your ${user ? 'account' : 'guest session'} profile, conversations, and messages as a JSON file.`}>
+                  <button className="settings-secondary-button" type="button" onClick={() => void exportData()} disabled={exportBusy || !settingsReady} data-testid="settings-export"><Icon name="file" size={16} />{exportBusy ? 'Preparing…' : 'Export'}</button>
                 </SettingsRow>
-                <div className="settings-callout"><Icon name="info" size={17} /><p>Exports are created for this guest session. Store the downloaded file somewhere private because it may contain conversation text.</p></div>
+                <div className="settings-callout"><Icon name="info" size={17} /><p>Exports are scoped to {user ? 'your signed-in account' : 'this guest session'} and may be truncated by server limits. Store the downloaded file somewhere private because it may contain conversation text.</p></div>
               </div>
-              <div className="settings-section-block settings-danger-block">
+              {!user && settingsReady && <div className="settings-section-block settings-danger-block">
                 <h2>Delete session</h2>
                 <SettingsRow label="Erase guest session" description="Permanently delete this session, its profile, and every conversation and message.">
-                  <button className="settings-danger-button" type="button" onClick={() => setEraseDialogOpen(true)} data-testid="settings-erase-session"><Icon name="trash" size={16} /> Erase session</button>
+                  <button className="settings-danger-button" type="button" onClick={() => setEraseDialogOpen(true)} disabled={eraseBusy} data-testid="settings-erase-session"><Icon name="trash" size={16} /> Erase session</button>
                 </SettingsRow>
-              </div>
+              </div>}
               {dataError && <ErrorNote>{dataError}</ErrorNote>}
               {dataWarning && <p className="settings-warning" role="status" aria-live="polite">{dataWarning}</p>}
               {dataNotice && <Notice>{dataNotice}</Notice>}
@@ -742,14 +896,16 @@ export function Settings({
 
           {activeSection === 'help' && (
             <section className="settings-page" id="settings-section-help" aria-labelledby="settings-title-help" data-testid="settings-section-help">
-              <header className="settings-page-header"><h1 id="settings-title-help">Help</h1><p>Quick answers about using Luma</p></header>
+              <header className="settings-page-header"><h1 id="settings-title-help">Help</h1><p>Quick answers about using GPT</p></header>
               <div className="settings-section-block settings-help-list">
+                <details><summary>Is GPT affiliated with OpenAI?</summary><p>GPT is an independent chat application. It is not affiliated with or endorsed by OpenAI.</p></details>
                 <details><summary>How do I start a conversation?</summary><p>Return to the app, choose New chat, then enter a question. Enter sends the message; Shift + Enter adds a line break.</p></details>
-                <details><summary>What is this guest session?</summary><p>This browser has an anonymous Luma session. Saved chats expire after 30 days of inactivity. Temporary chats never appear in history or search, expire after 24 hours, and are physically purged during periodic cleanup. Temporary chat content is not included in exports.</p></details>
-                <details><summary>How does voice privacy work?</summary><p>Dictation uses your browser’s speech-recognition service and may be processed by a service configured in your browser. Luma receives recognized text only after you send it. Read-aloud uses browser speech synthesis; voices and processing depend on your browser and device.</p></details>
-                <details><summary>How can I keep a copy of my chats?</summary><p>Use Data controls to download a JSON export for this session. The file may contain your conversation text, so keep it private.</p><button className="settings-text-action" type="button" onClick={() => jumpTo('data')}>Open data controls <span aria-hidden="true">↗</span></button></details>
-                <details><summary>Can I change what Luma calls me?</summary><p>Set a display name in Account or a nickname and custom instructions in Personalization.</p><button className="settings-text-action" type="button" onClick={() => jumpTo('personalization')}>Open personalization <span aria-hidden="true">↗</span></button></details>
-                <details><summary>What happens when I erase my session?</summary><p>The profile, chats, and messages for this guest session are permanently deleted. The app then opens a new guest session.</p><button className="settings-text-action" type="button" onClick={() => jumpTo('data')}>Review data controls <span aria-hidden="true">↗</span></button></details>
+                <details><summary>How do accounts and guest sessions work?</summary><p>{user ? 'Your signed-in history and settings are available across devices. Guest data on this device stays separate; it is not merged into your account. Signing out returns to the guest session used on this device.' : 'This browser has an anonymous guest session. Its saved chats expire after 30 days of inactivity. Signing in creates a separate account history; guest chats are not merged.'} Temporary chats never appear in history or search, expire after 24 hours, and are physically purged during periodic cleanup. Temporary chat content is not included in exports.</p></details>
+                <details><summary>What should I know about sign-in?</summary><p>When Google sign-in is configured, use Google or sign in with an email address and password. Email ownership is not verified for email/password sign-in, password reset is not available, and Google and email accounts are not automatically linked.</p></details>
+                <details><summary>How does voice privacy work?</summary><p>Dictation uses your browser’s speech-recognition service and may be processed by a service configured in your browser. GPT receives recognized text only after you send it. Read-aloud uses browser speech synthesis; voices and processing depend on your browser and device.</p></details>
+                <details><summary>How can I keep a copy of my chats?</summary><p>Use Data controls to download a JSON export for {user ? 'your account' : 'this guest session'}. The file may contain your conversation text, so keep it private.</p><button className="settings-text-action" type="button" onClick={() => jumpTo('data')}>Open data controls <span aria-hidden="true">↗</span></button></details>
+                <details><summary>Can I change what GPT calls me?</summary><p>Set a display name in Account or a nickname and custom instructions in Personalization.</p><button className="settings-text-action" type="button" onClick={() => jumpTo('personalization')}>Open personalization <span aria-hidden="true">↗</span></button></details>
+                {!user && <details><summary>What happens when I erase my session?</summary><p>The profile, chats, and messages for this guest session are permanently deleted. The app then opens a new guest session.</p><button className="settings-text-action" type="button" onClick={() => jumpTo('data')}>Review data controls <span aria-hidden="true">↗</span></button></details>}
               </div>
             </section>
           )}

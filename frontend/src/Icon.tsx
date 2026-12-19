@@ -38,6 +38,7 @@ export type IconName =
   | 'briefcase'
   | 'zap'
   | 'panel'
+  | 'logout'
 
 const paths: Record<IconName, ReactNode> = {
   menu: <><path d="M4 7h16M4 12h16M4 17h16" /></>,
@@ -77,6 +78,7 @@ const paths: Record<IconName, ReactNode> = {
   briefcase: <><rect x="3" y="7" width="18" height="13" rx="2" /><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m-13 4h18m-11 0v2h4v-2" /></>,
   zap: <><path d="M13 2 4 14h7l-1 8 10-13h-7l1-7Z" /></>,
   panel: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></>,
+  logout: <><path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M14 16l4-4-4-4m4 4H9" /></>,
 }
 
 export function Icon({

@@ -77,7 +77,10 @@ def verify_workspace_header(request: Request, expected: str) -> None:
 
 async def require_account_context(request: Request, config: Settings) -> AccountContext:
     account = await resolve_account_context(request, config)
+    verify_workspace_header(
+        request,
+        account.account_id if account is not None else "guest",
+    )
     if account is None:
         raise HTTPException(status_code=401, detail="Sign-in required.")
-    verify_workspace_header(request, account.account_id)
     return account

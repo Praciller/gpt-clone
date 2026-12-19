@@ -275,6 +275,11 @@ def test_account_workspace_syncs_devices_and_preserves_guest(auth_settings: Sett
             f"/api/conversations/{account_chat['id']}", headers=owner_header
         )
         assert stale_chat.status_code == 409
+        stale_preferences = owner.get("/api/preferences", headers=owner_header)
+        assert stale_preferences.status_code == 409
+        assert stale_preferences.json() == {
+            "detail": "Workspace changed. Reload to continue."
+        }
         stale_delete = owner.delete("/api/session", headers=owner_header)
         assert stale_delete.status_code == 409
         assert owner.get("/api/profile", headers={"X-Workspace": "guest"}).json() == {

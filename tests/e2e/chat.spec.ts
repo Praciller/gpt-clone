@@ -4,6 +4,7 @@ import { mkdir } from 'node:fs/promises'
 
 test('a response streams through the same-origin app and persists after reload', async ({ page }) => {
   test.setTimeout(300_000)
+  await page.setViewportSize({ width: 1472, height: 750 })
   await page.goto('/')
   await expect(page.getByTestId('new-chat')).toBeVisible()
   await expect(page.getByTestId('conversation-list')).toBeVisible()

@@ -1,0 +1,159 @@
+import { useCallback, type KeyboardEvent, type RefObject } from 'react'
+import { Icon } from './Icon'
+import type { Session } from './types'
+
+function compactModelLabel(model: string) {
+  return model.split(/[/:]/).at(-1)?.replace(/-\d{4}-\d{2}-\d{2}$/, '') || model
+}
+
+function ModelPicker({
+  model,
+  mode,
+  models,
+  onChooseModel,
+  open,
+  onToggle,
+}: {
+  model: string
+  mode: Session['mode']
+  models: string[]
+  onChooseModel: (model: string) => void
+  open: boolean
+  onToggle: () => void
+}) {
+  const canChoose = mode === 'live' && models.length > 1
+  return (
+    <div className="model-selector composer-model-selector" data-popover-root>
+      <button className="model-button" type="button" aria-label={`Current model: ${model}`} aria-haspopup="dialog" aria-expanded={open} onClick={onToggle} data-testid="model-selector">
+        <Icon className="model-zap" name="zap" size={14} /><span>{compactModelLabel(model)}</span><Icon name="chevron" size={14} />
+      </button>
+      {open && (
+        <div className="popover model-info" role="dialog" aria-label="Model selection and session information">
+          <div className="model-info-title"><Icon name="sparkle" size={20} /><span>{canChoose ? 'Choose a model' : compactModelLabel(model)}</span></div>
+          <p>{mode === 'live' ? 'Live mode is active. Your selection applies to the next message.' : 'Demo mode is active for this session.'}</p>
+          {canChoose ? (
+            <div className="model-options" role="radiogroup" aria-label="Available models">
+              {models.map((availableModel) => (
+                <button className="model-option" key={availableModel} type="button" role="radio" aria-checked={model === availableModel} onClick={() => onChooseModel(availableModel)} data-testid="model-option">
+                  <span className="model-option-copy"><strong>{compactModelLabel(availableModel)}</strong><small>{availableModel}</small></span>
+                  {model === availableModel && <Icon name="check" size={16} />}
+                </button>
+              ))}
+            </div>
+          ) : <div className="model-meta"><span>Current model</span><strong>{model}</strong></div>}
+          <div className="model-meta"><span>Session mode</span><strong>{mode}</strong></div>
+          {mode === 'demo' && <p className="model-note">Demo replies come from the local demo service. This session has one available model.</p>}
+          {canChoose && <p className="model-note">Switching does not send a message. Choose a model, then send when ready.</p>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export function Composer({
+  value,
+  onChange,
+  onSubmit,
+  onStop,
+  isSending,
+  canSend,
+  onVoice,
+  onAttach,
+  addOpen,
+  onToggleAdd,
+  inputRef,
+  onKeyDown,
+  model,
+  mode,
+  models,
+  onChooseModel,
+  modelOpen,
+  onToggleModel,
+  voicePanelOpen,
+  onToggleVoicePanel,
+  onToggleVoice,
+  listening,
+  voiceAvailable,
+  onSpeakLatest,
+  canSpeakLatest,
+  readAloudEnabled,
+  onOpenVoiceSettings,
+}: {
+  value: string
+  onChange: (value: string) => void
+  onSubmit: () => void
+  onStop: () => void
+  isSending: boolean
+  canSend: boolean
+  onVoice: () => void
+  onAttach: () => void
+  addOpen: boolean
+  onToggleAdd: () => void
+  inputRef: RefObject<HTMLTextAreaElement | null>
+  onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void
+  model: string
+  mode: Session['mode']
+  models: string[]
+  onChooseModel: (model: string) => void
+  modelOpen: boolean
+  onToggleModel: () => void
+  voicePanelOpen: boolean
+  onToggleVoicePanel: () => void
+  onToggleVoice: () => void
+  listening: boolean
+  voiceAvailable: boolean
+  onSpeakLatest: () => void
+  canSpeakLatest: boolean
+  readAloudEnabled: boolean
+  onOpenVoiceSettings: () => void
+}) {
+  const resizeInput = useCallback((element: HTMLTextAreaElement | null) => {
+    if (!element) return
+    element.style.height = '0px'
+    element.style.height = `${Math.min(element.scrollHeight, 200)}px`
+  }, [])
+
+  return (
+    <div className="composer-shell">
+      <div className="composer" data-testid="composer">
+        <div className="composer-left" data-popover-root>
+          <button className="icon-button composer-add" type="button" aria-label="Add context" aria-haspopup="menu" aria-expanded={addOpen} onClick={onToggleAdd}>
+            <Icon name="plus" size={20} />
+          </button>
+          {addOpen && <div className="popover add-menu" role="menu">
+            <button type="button" role="menuitem" onClick={onAttach}><Icon name="paperclip" size={16} />Attach a text file</button>
+            <p>Text, Markdown, CSV, or JSON · up to 100 KB</p>
+          </div>}
+        </div>
+        <textarea
+          ref={inputRef}
+          value={value}
+          onChange={(event) => { onChange(event.target.value); resizeInput(event.target) }}
+          onKeyDown={onKeyDown}
+          rows={1}
+          aria-label="Message Luma"
+          placeholder="Ask Luma"
+          data-testid="composer-input"
+        />
+        <div className="composer-right">
+          <ModelPicker model={model} mode={mode} models={models} onChooseModel={onChooseModel} open={modelOpen} onToggle={onToggleModel} />
+          {isSending ? (
+            <button className="icon-button stop-button" type="button" aria-label="Stop response" onClick={onStop} data-testid="stop-button"><Icon name="stop" size={17} /></button>
+          ) : <>
+            <button className={`icon-button voice-button ${listening ? 'is-listening' : ''}`} type="button" aria-label={listening ? 'Stop voice dictation' : 'Start voice dictation'} title="Dictate a message" onClick={onVoice} disabled={!voiceAvailable}><Icon name="mic" size={18} /></button>
+            <button className={`send-button ${canSend ? 'is-ready' : 'is-waveform'}`} type="button" aria-label={canSend ? 'Send message' : 'Open voice tools'} title={canSend ? 'Send message' : 'Open voice tools'} onClick={canSend ? onSubmit : onToggleVoicePanel} data-testid="send-button"><Icon name={canSend ? 'send' : 'waveform'} size={17} /></button>
+          </>}
+        </div>
+        {voicePanelOpen && <div className="voice-panel" role="dialog" aria-label="Voice tools">
+          <div className="voice-panel-heading"><span>Voice tools</span><button className="icon-button" type="button" aria-label="Close voice tools" onClick={onToggleVoicePanel}><Icon name="close" size={15} /></button></div>
+          <p className="voice-privacy-note">Your browser may process audio with its speech service. Luma receives the transcript only after you send it.</p>
+          <button className="voice-action" type="button" onClick={onToggleVoice} disabled={!voiceAvailable}><Icon name={listening ? 'stop' : 'mic'} size={16} />{listening ? 'Stop dictation' : 'Dictate a message'}</button>
+          {!voiceAvailable && <p>Your browser does not support speech recognition. You can still use read aloud or open voice settings.</p>}
+          <button className="voice-action" type="button" onClick={onSpeakLatest} disabled={!readAloudEnabled || !canSpeakLatest}><Icon name="volume" size={16} />Read latest response aloud</button>
+          {!readAloudEnabled && <p>Read aloud is off. Turn it on in Voice settings.</p>}
+          <button className="voice-settings-link" type="button" onClick={onOpenVoiceSettings}>Voice settings</button>
+        </div>}
+      </div>
+    </div>
+  )
+}

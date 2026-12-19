@@ -25,6 +25,19 @@ export type IconName =
   | 'info'
   | 'refresh'
   | 'file'
+  | 'folder'
+  | 'pin'
+  | 'archive'
+  | 'glasses'
+  | 'waveform'
+  | 'volume'
+  | 'settings'
+  | 'user'
+  | 'keyboard'
+  | 'grid'
+  | 'briefcase'
+  | 'zap'
+  | 'panel'
 
 const paths: Record<IconName, ReactNode> = {
   menu: <><path d="M4 7h16M4 12h16M4 17h16" /></>,
@@ -51,6 +64,19 @@ const paths: Record<IconName, ReactNode> = {
   info: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5m0-8h.01" /></>,
   refresh: <><path d="M20 7v5h-5M4 17v-5h5" /><path d="M5.5 9a7 7 0 0 1 12.2-2L20 12M4 12l2.3 5a7 7 0 0 0 12.2-2" /></>,
   file: <><path d="M6 3h8l4 4v14H6z" /><path d="M14 3v5h5M9 13h6m-6 3h6" /></>,
+  folder: <><path d="M3.5 7.5h6l2 2h9v9.2a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8V7.5Z" /><path d="M3.5 7.5V5.8A1.8 1.8 0 0 1 5.3 4h4l2.2 2.5" /></>,
+  pin: <><path d="m16 4 4 4-3 1 1 4-2 2-4-4-5 5-2-2 5-5-4-4 2-2 4 1 1-3Z" /><path d="m5 19 2-2" /></>,
+  archive: <><path d="M4 7h16v13H4zM3 4h18v3H3z" /><path d="M9 11h6" /></>,
+  glasses: <><path d="m3 10 1-4 6-.5 2 4 2-4 6 .5 1 4" /><circle cx="7.5" cy="14.5" r="3.5" /><circle cx="16.5" cy="14.5" r="3.5" /><path d="M11 14.5h2" /></>,
+  waveform: <><path d="M4 10v4m4-8v12m4-15v18m4-14v10m4-7v4" /></>,
+  volume: <><path d="M4 10v4h4l5 4V6l-5 4H4Z" /><path d="M17 9a5 5 0 0 1 0 6m2-9a9 9 0 0 1 0 12" /></>,
+  settings: <><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z" /><path d="m19.4 13.5 1.1.8-1.5 2.6-1.3-.5a7.7 7.7 0 0 1-1.4.8l-.2 1.4h-3l-.3-1.4a7.7 7.7 0 0 1-1.4-.8l-1.3.5-1.5-2.6 1.1-.8a7.7 7.7 0 0 1 0-1.6l-1.1-.8 1.5-2.6 1.3.5a7.7 7.7 0 0 1 1.4-.8l.3-1.4h3l.2 1.4a7.7 7.7 0 0 1 1.4.8l1.3-.5 1.5 2.6-1.1.8a7.7 7.7 0 0 1 0 1.6Z" /></>,
+  user: <><circle cx="12" cy="8" r="3.3" /><path d="M5 20a7 7 0 0 1 14 0" /><circle cx="12" cy="12" r="9" /></>,
+  keyboard: <><rect x="3" y="6" width="18" height="12" rx="2" /><path d="M7 10h.01M10 10h.01M13 10h.01M16 10h.01M7 13h.01M10 13h.01M13 13h.01M16 13h.01M9 16h6" /></>,
+  grid: <><circle cx="6" cy="6" r="2.2" /><circle cx="18" cy="6" r="2.2" /><circle cx="6" cy="18" r="2.2" /><circle cx="18" cy="18" r="2.2" /></>,
+  briefcase: <><rect x="3" y="7" width="18" height="13" rx="2" /><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m-13 4h18m-11 0v2h4v-2" /></>,
+  zap: <><path d="M13 2 4 14h7l-1 8 10-13h-7l1-7Z" /></>,
+  panel: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></>,
 }
 
 export function Icon({

@@ -1,4 +1,4 @@
-import type { Conversation, ConversationSummary, Session, TurnEvent, TurnReceipt } from './types'
+import type { Conversation, ConversationSummary, Profile, Project, Session, TurnEvent, TurnReceipt, Usage } from './types'
 
 export class ApiError extends Error {
   status: number
@@ -61,24 +61,48 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getSession: () => requestJson<Session>('/api/session'),
-  getConversations: (query = '') => {
-    const suffix = query ? `?q=${encodeURIComponent(query)}` : ''
+  getProfile: () => requestJson<Profile>('/api/profile'),
+  updateProfile: (patch: Partial<Profile>) => requestJson<Profile>('/api/profile', {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  }),
+  getUsage: () => requestJson<Usage>('/api/usage'),
+  getConversations: (query = '', archived = false) => {
+    const params = new URLSearchParams()
+    if (query) params.set('q', query)
+    if (archived) params.set('archived', 'true')
+    const suffix = params.size ? `?${params.toString()}` : ''
     return requestJson<{ conversations: ConversationSummary[] }>(`/api/conversations${suffix}`)
   },
-  createConversation: () =>
+  createConversation: (options: { projectId?: string; temporary?: boolean } = {}) =>
     requestJson<ConversationSummary>('/api/conversations', {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(options),
     }),
   getConversation: (id: string) =>
     requestJson<Conversation>(`/api/conversations/${encodeURIComponent(id)}`),
-  renameConversation: (id: string, title: string) =>
+  updateConversation: (id: string, patch: Partial<Pick<ConversationSummary, 'title' | 'pinned' | 'archived' | 'projectId'>>) =>
     requestJson<ConversationSummary>(`/api/conversations/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      body: JSON.stringify({ title }),
+      body: JSON.stringify(patch),
     }),
   deleteConversation: (id: string) =>
     requestJson<void>(`/api/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getProjects: () => requestJson<{ projects: Project[] }>('/api/projects'),
+  createProject: (name: string) => requestJson<Project>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  }),
+  updateProject: (id: string, name: string) => requestJson<Project>(`/api/projects/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ name }),
+  }),
+  deleteProject: (id: string) => requestJson<void>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  deleteSession: () => requestJson<void>('/api/session', { method: 'DELETE' }),
+  exportData: () => fetch('/api/export', { credentials: 'same-origin' }).then(async (response) => {
+    if (!response.ok) throw await errorFrom(response)
+    return response.blob()
+  }),
   stopConversation: (id: string) =>
     requestJson<void>(`/api/conversations/${encodeURIComponent(id)}/stop`, {
       method: 'POST',

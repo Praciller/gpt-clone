@@ -1,13 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { api, ApiError, readEventStream } from './api'
 import { appendTextAttachment, LIVE_INPUT_BYTE_LIMIT } from './attachments'
 import { useConversationDrafts } from './useConversationDrafts'
 import { Icon } from './Icon'
+import { Composer } from './ChatComposer'
 import { Markdown } from './Markdown'
-import type { ConversationSummary, Message, Session, TurnEvent } from './types'
+import type { ConversationSummary, Message, Profile, Project, Session, TurnEvent, Usage } from './types'
+import { Settings, type SettingsSection } from './Settings'
 
 type ThemeChoice = 'dark' | 'light' | 'system'
+type DraftUpdate = string | ((current: string) => string)
 type DialogState = { kind: 'rename' | 'delete'; conversation: ConversationSummary } | null
+type ProjectDialogState = { kind: 'create' } | { kind: 'rename' | 'delete'; project: Project } | null
 type ActiveStream = { conversationId: string; assistantId: string; controller: AbortController; terminal: boolean; content: string }
 type TurnError = {
   detail: string
@@ -45,11 +49,6 @@ const suggestions = [
     icon: 'globe' as const,
     title: 'ช่วยวางแผนเที่ยวกรุงเทพฯ แบบสบาย ๆ',
     prompt: 'ช่วยวางแผนเที่ยวกรุงเทพฯ แบบสบาย ๆ หนึ่งวัน มีร้านอาหารและการเดินทางด้วย',
-  },
-  {
-    icon: 'sparkle' as const,
-    title: 'ช่วยอธิบายเรื่องยาก พร้อมยกตัวอย่าง',
-    prompt: 'ช่วยอธิบายเรื่องที่ซับซ้อนให้เข้าใจง่าย พร้อมยกตัวอย่างสั้น ๆ',
   },
 ]
 
@@ -117,6 +116,10 @@ function SideConversation({
   onMenu,
   onRename,
   onDelete,
+  onPin,
+  onArchive,
+  onMoveTo,
+  projects,
 }: {
   conversation: ConversationSummary
   active: boolean
@@ -125,6 +128,10 @@ function SideConversation({
   onMenu: () => void
   onRename: () => void
   onDelete: () => void
+  onPin: () => void
+  onArchive: () => void
+  onMoveTo: (projectId: string | null) => void
+  projects: Project[]
 }) {
   return (
     <div className={`conversation-row ${active ? 'is-active' : ''}`} data-testid="conversation-item" data-conversation-id={conversation.id}>
@@ -148,180 +155,28 @@ function SideConversation({
             <button type="button" role="menuitem" onClick={onRename} data-testid="rename-conversation">
               <Icon name="edit" size={16} /> Rename
             </button>
+            <button type="button" role="menuitem" onClick={onPin} data-testid="pin-conversation">
+              <Icon name="pin" size={16} /> {conversation.pinned ? 'Unpin' : 'Pin'}
+            </button>
+            <div className="history-menu-divider" />
+            <div className="history-menu-label">Move to project</div>
+            <button type="button" role="menuitemradio" aria-checked={conversation.projectId === null} onClick={() => onMoveTo(null)}>
+              <span className="project-menu-check">{conversation.projectId === null ? '✓' : ''}</span> No project
+            </button>
+            {projects.map((project) => (
+              <button type="button" role="menuitemradio" key={project.id} aria-checked={conversation.projectId === project.id} onClick={() => onMoveTo(project.id)}>
+                <span className="project-menu-check">{conversation.projectId === project.id ? '✓' : ''}</span> {project.name}
+              </button>
+            ))}
+            <div className="history-menu-divider" />
+            <button type="button" role="menuitem" onClick={onArchive} data-testid="archive-conversation">
+              <Icon name="archive" size={16} /> Archive
+            </button>
             <button className="danger-option" type="button" role="menuitem" onClick={onDelete} data-testid="delete-conversation">
               <Icon name="trash" size={16} /> Delete
             </button>
           </div>
         )}
-      </div>
-    </div>
-  )
-}
-
-function ModelPicker({
-  model,
-  mode,
-  models,
-  onChooseModel,
-  open,
-  onToggle,
-}: {
-  model: string
-  mode: Session['mode']
-  models: string[]
-  onChooseModel: (model: string) => void
-  open: boolean
-  onToggle: () => void
-}) {
-  const canChoose = mode === 'live' && models.length > 1
-  return (
-    <div className="model-selector composer-model-selector" data-popover-root>
-      <button className="model-button" type="button" aria-label={`Current model: ${model}`} aria-haspopup="dialog" aria-expanded={open} onClick={onToggle} data-testid="model-selector">
-        <span>{shortModelLabel(model)}</span><Icon name="chevron" size={14} />
-      </button>
-      {open && (
-        <div className="popover model-info" role="dialog" aria-label="Model selection and session information">
-          <div className="model-info-title"><LogoMark /><span>{canChoose ? 'Choose a model' : shortModelLabel(model)}</span></div>
-          <p>{mode === 'live' ? 'Live mode is active. Your selection applies to the next message.' : 'Demo mode is active for this session.'}</p>
-          {canChoose ? (
-            <div className="model-options" role="radiogroup" aria-label="Available models">
-              {models.map((availableModel) => (
-                <button className="model-option" key={availableModel} type="button" role="radio" aria-checked={model === availableModel} onClick={() => {
-                  onChooseModel(availableModel)
-                }} data-testid="model-option">
-                  <span className="model-option-copy"><strong>{shortModelLabel(availableModel)}</strong><small>{availableModel}</small></span>
-                  {model === availableModel && <Icon name="check" size={16} />}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="model-meta"><span>Current model</span><strong>{model}</strong></div>
-          )}
-          <div className="model-meta"><span>Session mode</span><strong>{mode}</strong></div>
-          {mode === 'demo' && <p className="model-note">Demo replies come from the local demo service. This session has one available model.</p>}
-          {canChoose && <p className="model-note">Switching does not send a message. Choose a model, then send when ready.</p>}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function Composer({
-  value,
-  onChange,
-  onSubmit,
-  onStop,
-  isSending,
-  canSend,
-  listening,
-  voiceAvailable,
-  onVoice,
-  onAttach,
-  addOpen,
-  onToggleAdd,
-  inputRef,
-  onKeyDown,
-  model,
-  mode,
-  models,
-  onChooseModel,
-  modelOpen,
-  onToggleModel,
-}: {
-  value: string
-  onChange: (value: string) => void
-  onSubmit: () => void
-  onStop: () => void
-  isSending: boolean
-  canSend: boolean
-  listening: boolean
-  voiceAvailable: boolean
-  onVoice: () => void
-  onAttach: () => void
-  addOpen: boolean
-  onToggleAdd: () => void
-  inputRef: RefObject<HTMLTextAreaElement | null>
-  onKeyDown: (event: ReactKeyboardEvent<HTMLTextAreaElement>) => void
-  model: string
-  mode: Session['mode']
-  models: string[]
-  onChooseModel: (model: string) => void
-  modelOpen: boolean
-  onToggleModel: () => void
-}) {
-  const resizeInput = useCallback((element: HTMLTextAreaElement | null) => {
-    if (!element) return
-    element.style.height = '0px'
-    element.style.height = `${Math.min(element.scrollHeight, 200)}px`
-  }, [])
-
-  return (
-    <div className="composer-shell">
-      <div className="composer" data-testid="composer">
-        <div className="composer-left" data-popover-root>
-          <button
-            className="icon-button composer-add"
-            type="button"
-            aria-label="Add context"
-            aria-haspopup="menu"
-            aria-expanded={addOpen}
-            onClick={onToggleAdd}
-          >
-            <Icon name="plus" size={20} />
-          </button>
-          {addOpen && (
-            <div className="popover add-menu" role="menu">
-              <button type="button" role="menuitem" onClick={onAttach}>
-                <Icon name="paperclip" size={16} /> Attach a text file
-              </button>
-              <p>Text, Markdown, CSV, or JSON · up to 100 KB</p>
-            </div>
-          )}
-        </div>
-        <textarea
-          ref={inputRef}
-          value={value}
-          onChange={(event) => {
-            onChange(event.target.value)
-            resizeInput(event.target)
-          }}
-          onKeyDown={onKeyDown}
-          rows={1}
-          aria-label="Message Luma"
-          placeholder="Ask anything"
-          data-testid="composer-input"
-        />
-        <div className="composer-right">
-          <ModelPicker model={model} mode={mode} models={models} onChooseModel={onChooseModel} open={modelOpen} onToggle={onToggleModel} />
-          {isSending ? (
-            <button className="icon-button stop-button" type="button" aria-label="Stop response" onClick={onStop} data-testid="stop-button">
-              <Icon name="stop" size={17} />
-            </button>
-          ) : (
-            <>
-              <button
-                className={`icon-button voice-button ${listening ? 'is-listening' : ''}`}
-                type="button"
-                aria-label={listening ? 'Stop voice input' : 'Start voice input'}
-                title={voiceAvailable ? (listening ? 'Stop voice input' : 'Voice input') : 'Voice input is unavailable in this browser'}
-                onClick={onVoice}
-                disabled={!voiceAvailable}
-              >
-                <Icon name="mic" size={18} />
-              </button>
-              <button
-                className={`send-button ${canSend ? 'is-ready' : ''}`}
-                type="button"
-                aria-label="Send message"
-                onClick={onSubmit}
-                disabled={!canSend}
-                data-testid="send-button"
-              >
-                <Icon name="send" size={17} />
-              </button>
-            </>
-          )}
-        </div>
       </div>
     </div>
   )
@@ -412,12 +267,28 @@ function TurnErrorNotice({
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null)
+  const [profile, setProfile] = useState<Profile | null>(null)
+  const [usage, setUsage] = useState<Usage | null>(null)
+  const [projects, setProjects] = useState<Project[]>([])
   const sessionReadyRef = useRef(false)
   const [selectedModel, setSelectedModel] = useState(() => localStorage.getItem('luma-model') ?? '')
   const [turnError, setTurnError] = useState<TurnError | null>(null)
   const [sessionError, setSessionError] = useState('')
   const [conversations, setConversations] = useState<ConversationSummary[]>([])
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
+  const [temporaryConversationId, setTemporaryConversationId] = useState<string | null>(null)
+  const temporaryConversationRef = useRef<string | null>(null)
+  const [temporaryMode, setTemporaryMode] = useState(false)
+  const temporaryModeRef = useRef(false)
+  const temporaryGenerationRef = useRef(0)
+  const [temporaryDraft, setTemporaryDraft] = useState('')
+  const [showSettings, setShowSettings] = useState(false)
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('account')
+  const [projectDialog, setProjectDialog] = useState<ProjectDialogState>(null)
+  const [collapsedSections, setCollapsedSections] = useState({ pinned: true, projects: true, recents: false })
+  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({})
+  const [newConversationProjectId, setNewConversationProjectId] = useState<string | null>(null)
+  const [voicePanelOpen, setVoicePanelOpen] = useState(false)
   const activeIdRef = useRef<string | null>(null)
   const navigationSequenceRef = useRef(0)
   const conversationLoadSequenceRef = useRef(0)
@@ -446,16 +317,27 @@ export default function App() {
   const [attachedFileName, setAttachedFileName] = useState('')
   const textFileRef = useRef<HTMLInputElement>(null)
   const composerInputRef = useRef<HTMLTextAreaElement>(null)
-  const { draft, setCurrentDraft, setDraftForConversation, activateDraft, getDraftForConversation, restoreDraft, clearConversationDraft } = useConversationDrafts(activeIdRef, composerInputRef)
+  const { draft: storedDraft, setCurrentDraft: setStoredDraft, setDraftForConversation, activateDraft, getDraftForConversation, restoreDraft, clearConversationDraft } = useConversationDrafts(activeIdRef, composerInputRef)
+  const draft = temporaryMode ? temporaryDraft : storedDraft
+  const setCurrentDraft = useCallback((next: DraftUpdate) => {
+    if (temporaryModeRef.current) setTemporaryDraft((current) => typeof next === 'function' ? next(current) : next)
+    else setStoredDraft(next)
+  }, [setStoredDraft])
   const messageScrollRef = useRef<HTMLDivElement>(null)
   const followMessagesRef = useRef(true)
   const searchSequenceRef = useRef(0)
   const recognitionRef = useRef<{ stop: () => void } | null>(null)
   const resolvedTheme = themeChoice === 'system' ? (systemDark ? 'dark' : 'light') : themeChoice
+  const visibleConversationId = temporaryMode ? temporaryConversationId : activeConversationId
+  const isTemporaryConversation = temporaryMode && Boolean(temporaryConversationId)
+  const readAloudEnabled = localStorage.getItem('luma-voice-read-aloud') === 'true'
+  const canSpeakLatest = typeof window !== 'undefined' && 'speechSynthesis' in window && messages.some((message) => message.role === 'assistant' && message.content.trim())
 
   const voiceAvailable = typeof window !== 'undefined' && Boolean(
-    (window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).SpeechRecognition
-    || (window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).webkitSpeechRecognition,
+    localStorage.getItem('luma-voice-input-enabled') !== 'false' && (
+      (window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).SpeechRecognition
+      || (window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).webkitSpeechRecognition
+    ),
   )
 
   const notify = useCallback((message: string) => {
@@ -463,7 +345,31 @@ export default function App() {
     window.setTimeout(() => setToast((current) => current === message ? '' : current), 3600)
   }, [])
 
+  const clearTemporary = useCallback(() => {
+    temporaryGenerationRef.current += 1
+    const id = temporaryConversationRef.current
+    const stream = activeStreamRef.current
+    if (id && stream?.conversationId === id && !stream.terminal) {
+      stream.terminal = true
+      stream.controller.abort()
+      void api.stopConversation(id).catch(() => {})
+      activeStreamRef.current = null
+      setStreamingConversationId(null)
+      sendingRef.current = false
+      setIsSending(false)
+    }
+    temporaryConversationRef.current = null
+    setTemporaryConversationId(null)
+    setTemporaryDraft('')
+    setTemporaryMode(false)
+    temporaryModeRef.current = false
+    setMessages([])
+    setTurnError(null)
+    setAttachedFileName('')
+  }, [])
+
   const navigate = useCallback((id: string | null, replace = false) => {
+    if (temporaryModeRef.current) clearTemporary()
     navigationSequenceRef.current += 1
     const loadSequence = ++conversationLoadSequenceRef.current
     const target = id ? `/c/${encodeURIComponent(id)}` : '/'
@@ -478,11 +384,17 @@ export default function App() {
     setOpenPopover(null)
     setSearchOpen(false)
     setSearchQuery('')
+    setVoicePanelOpen(false)
     setAttachedFileName('')
     setTurnError(null)
     if (!id) {
       setMessages([])
       setIsLoadingConversation(false)
+      return
+    }
+    if (!sessionReadyRef.current) {
+      setMessages([])
+      setIsLoadingConversation(true)
       return
     }
     setIsLoadingConversation(true)
@@ -500,21 +412,39 @@ export default function App() {
       .catch((error: unknown) => {
         if (activeIdRef.current !== id || conversationLoadSequenceRef.current !== loadSequence) return
         notify(asError(error))
+        setIsLoadingConversation(false)
         activeIdRef.current = null
         setActiveConversationId(null)
         setMessages([])
         window.history.replaceState({}, '', '/')
       })
       .finally(() => {
-        if (activeIdRef.current === id && conversationLoadSequenceRef.current === loadSequence) setIsLoadingConversation(false)
+        if (conversationLoadSequenceRef.current === loadSequence) setIsLoadingConversation(false)
       })
-  }, [activateDraft, notify])
+  }, [activateDraft, clearTemporary, notify])
 
   const refreshConversations = useCallback(async (query = '') => {
     if (!sessionReadyRef.current) return
     const result = await api.getConversations(query)
     setConversations(sortedConversations(result.conversations))
     setListError('')
+  }, [])
+
+  const refreshProjects = useCallback(async () => {
+    if (!sessionReadyRef.current) return
+    const result = await api.getProjects()
+    setProjects(result.projects)
+  }, [])
+
+  const refreshWorkspaceData = useCallback(async (alive: () => boolean = () => true) => {
+    if (!sessionReadyRef.current) return
+    const results = await Promise.allSettled([
+      api.getProfile().then((value) => { if (alive()) setProfile(value) }),
+      api.getUsage().then((value) => { if (alive()) setUsage(value) }),
+      api.getProjects().then((value) => { if (alive()) setProjects(value.projects) }),
+    ])
+    const projectFailure = results[2]
+    if (projectFailure.status === 'rejected' && alive()) setProjects([])
   }, [])
 
   useEffect(() => {
@@ -553,6 +483,7 @@ export default function App() {
         const listPromise = api.getConversations()
           .then((list) => { if (alive) setConversations(sortedConversations(list.conversations)) })
           .catch((error: unknown) => { if (alive) setListError(asError(error)) })
+        const workspacePromise = refreshWorkspaceData(() => alive)
         const conversationPromise = routeId && activeIdRef.current === routeId
           ? api.getConversation(routeId)
             .then((conversation) => {
@@ -561,15 +492,16 @@ export default function App() {
             .catch((error: unknown) => {
               if (!alive || activeIdRef.current !== routeId || conversationLoadSequenceRef.current !== loadSequence) return
               notify(asError(error))
+              setIsLoadingConversation(false)
               activeIdRef.current = null
               setActiveConversationId(null)
               window.history.replaceState({}, '', '/')
             })
             .finally(() => {
-              if (alive && activeIdRef.current === routeId && conversationLoadSequenceRef.current === loadSequence) setIsLoadingConversation(false)
+              if (alive && conversationLoadSequenceRef.current === loadSequence) setIsLoadingConversation(false)
             })
           : Promise.resolve()
-        await Promise.all([listPromise, conversationPromise])
+        await Promise.all([listPromise, conversationPromise, workspacePromise])
       })
       .catch((error: unknown) => {
         if (alive) setSessionError(asError(error))
@@ -581,7 +513,7 @@ export default function App() {
       alive = false
       window.removeEventListener('popstate', onPopState)
     }
-  }, [navigate, notify])
+  }, [navigate, notify, refreshWorkspaceData])
 
   useEffect(() => {
     if (!searchOpen || !session || !sessionReadyRef.current) return
@@ -646,7 +578,10 @@ export default function App() {
 
   const groupConversations = useMemo(() => {
     const groups: { title: string; items: ConversationSummary[] }[] = []
-    for (const conversation of conversations) {
+    const visible = searchOpen && searchQuery.trim()
+      ? conversations
+      : conversations.filter((conversation) => !conversation.pinned && !conversation.projectId && !conversation.archived && !conversation.temporary)
+    for (const conversation of visible) {
       const title = conversationGroup(conversation.updatedAt)
       let group = groups.find((item) => item.title === title)
       if (!group) {
@@ -657,10 +592,10 @@ export default function App() {
     }
     const order = ['Today', 'Yesterday', 'Previous 7 days', 'Previous 30 days', 'Older']
     return groups.sort((a, b) => order.indexOf(a.title) - order.indexOf(b.title))
-  }, [conversations])
+  }, [conversations, searchOpen, searchQuery])
 
   const setCurrentMessages = useCallback((conversationId: string, updater: (current: Message[]) => Message[]) => {
-    if (activeIdRef.current === conversationId) setMessages((current) => updater(current))
+    if (activeIdRef.current === conversationId || temporaryConversationRef.current === conversationId) setMessages((current) => updater(current))
   }, [])
 
   const updateAssistant = useCallback((conversationId: string, messageId: string, update: (message: Message) => Message) => {
@@ -673,7 +608,10 @@ export default function App() {
     setTurnError(null)
     sendingRef.current = true
     setIsSending(true)
-    let conversationId = activeIdRef.current
+    const isTemporaryTurn = temporaryModeRef.current
+    const turnTemporaryGeneration = temporaryGenerationRef.current
+    const startingProjectId = newConversationProjectId
+    let conversationId = isTemporaryTurn ? temporaryConversationRef.current : activeIdRef.current
     const startingConversationId = conversationId
     const startingNavigationSequence = navigationSequenceRef.current
     let optimisticAssistantId = newId()
@@ -683,17 +621,29 @@ export default function App() {
 
     try {
       if (!conversationId) {
-        const created = await api.createConversation()
+        const created = await api.createConversation(isTemporaryTurn ? { temporary: true } : startingProjectId ? { projectId: startingProjectId } : {})
         conversationId = created.id
-        setConversations((current) => sortedConversations([created, ...current.filter((item) => item.id !== created.id)]))
-        const mayFocusCreated = activeIdRef.current === startingConversationId
-          && navigationSequenceRef.current === startingNavigationSequence
-        if (mayFocusCreated) {
-          activateDraft(conversationId)
-          activeIdRef.current = conversationId
-          setActiveConversationId(conversationId)
-          window.history.pushState({}, '', `/c/${encodeURIComponent(conversationId)}`)
+        if (isTemporaryTurn) {
+          if (!temporaryModeRef.current || temporaryGenerationRef.current !== turnTemporaryGeneration) {
+            await api.deleteConversation(created.id).catch(() => {})
+            return
+          }
+          temporaryConversationRef.current = conversationId
+          setTemporaryConversationId(conversationId)
+          setMessages([])
           setIsLoadingConversation(false)
+        } else {
+          if (startingProjectId && newConversationProjectId === startingProjectId) setNewConversationProjectId(null)
+          setConversations((current) => sortedConversations([created, ...current.filter((item) => item.id !== created.id)]))
+          const mayFocusCreated = activeIdRef.current === startingConversationId
+            && navigationSequenceRef.current === startingNavigationSequence
+          if (mayFocusCreated) {
+            activateDraft(conversationId)
+            activeIdRef.current = conversationId
+            setActiveConversationId(conversationId)
+            window.history.pushState({}, '', `/c/${encodeURIComponent(conversationId)}`)
+            setIsLoadingConversation(false)
+          }
         }
       }
 
@@ -735,7 +685,7 @@ export default function App() {
             setCurrentMessages(conversationId!, (current) => current.map((message) => message.id === previousAssistantId
               ? { ...message, id: event.messageId, model: event.model || selectedModel || session?.model }
               : message))
-            if (activeIdRef.current === conversationId) setAttachedFileName('')
+            if (activeIdRef.current === conversationId || temporaryConversationRef.current === conversationId) setAttachedFileName('')
             optimisticAssistantId = event.messageId
           } else if (event.type === 'delta') {
             if (streamState) streamState.content += event.text
@@ -749,8 +699,11 @@ export default function App() {
           } else if (event.type === 'failed') {
             terminal = true
             if (streamState) streamState.terminal = true
-            if (!regenerate) restoreDraft(conversationId, content)
-            if ((event.scope || event.retryAfterSeconds) && activeIdRef.current === conversationId) {
+            if (!regenerate) {
+              if (isTemporaryTurn) setTemporaryDraft((current) => current || content)
+              else restoreDraft(conversationId, content)
+            }
+            if ((event.scope || event.retryAfterSeconds) && (activeIdRef.current === conversationId || temporaryConversationRef.current === conversationId)) {
               setTurnError({
                 detail: event.detail,
                 status: 429,
@@ -769,7 +722,10 @@ export default function App() {
         })
         if (!terminal && !controller.signal.aborted) {
           if (streamState) streamState.terminal = true
-          if (!regenerate) restoreDraft(conversationId, content)
+          if (!regenerate) {
+            if (isTemporaryTurn) setTemporaryDraft((current) => current || content)
+            else restoreDraft(conversationId, content)
+          }
           updateAssistant(conversationId, optimisticAssistantId, (message) => ({
             ...message,
             content: message.content || 'The response ended before it was complete. Please try again.',
@@ -809,8 +765,11 @@ export default function App() {
         updateAssistant(conversationId ?? '', optimisticAssistantId, (message) => ({ ...message, status: 'stopped' }))
       } else {
         const detail = asError(error)
-        if (!regenerate) restoreDraft(conversationId ?? startingConversationId, content)
-        if (error instanceof ApiError && [413, 429, 503].includes(error.status) && activeIdRef.current === (conversationId ?? startingConversationId)) {
+        if (!regenerate) {
+          if (isTemporaryTurn) setTemporaryDraft((current) => current || content)
+          else restoreDraft(conversationId ?? startingConversationId, content)
+        }
+        if (error instanceof ApiError && [413, 429, 503].includes(error.status) && (activeIdRef.current === (conversationId ?? startingConversationId) || temporaryConversationRef.current === conversationId)) {
           setTurnError({
             detail,
             status: error.status,
@@ -827,11 +786,11 @@ export default function App() {
         notify(detail)
       }
     } finally {
-      if (conversationId && activeIdRef.current === conversationId) {
+      if (conversationId && (activeIdRef.current === conversationId || temporaryConversationRef.current === conversationId)) {
         const loadSequence = ++conversationLoadSequenceRef.current
         try {
           const conversation = await api.getConversation(conversationId)
-          if (activeIdRef.current === conversationId && conversationLoadSequenceRef.current === loadSequence) setMessages(conversation.messages)
+          if ((activeIdRef.current === conversationId || temporaryConversationRef.current === conversationId) && conversationLoadSequenceRef.current === loadSequence) setMessages(conversation.messages)
         } catch {
           // Keep the response already rendered in the current view.
         }
@@ -848,7 +807,7 @@ export default function App() {
       sendingRef.current = false
       setIsSending(false)
     }
-  }, [activateDraft, messages, notify, refreshConversations, restoreDraft, selectedModel, session?.model, setCurrentMessages, updateAssistant])
+  }, [activateDraft, messages, newConversationProjectId, notify, refreshConversations, restoreDraft, selectedModel, session?.model, setCurrentMessages, updateAssistant])
 
   const onSubmitDraft = () => {
     const content = draft.trim()
@@ -890,6 +849,7 @@ export default function App() {
   }
 
   const openConversation = (id: string) => {
+    setNewConversationProjectId(null)
     if (id === activeIdRef.current) {
       setMobileNavOpen(false)
       return
@@ -903,7 +863,7 @@ export default function App() {
     const title = dialogValue.trim()
     if (!title) return
     try {
-      const updated = await api.renameConversation(dialog.conversation.id, title)
+      const updated = await api.updateConversation(dialog.conversation.id, { title })
       setConversations((current) => sortedConversations(current.map((item) => item.id === updated.id ? updated : item)))
       setDialog(null)
       setOpenPopover(null)
@@ -976,9 +936,16 @@ export default function App() {
       recognition.interimResults = false
       recognition.lang = navigator.language || 'en-US'
       const recordingConversationId = activeIdRef.current
+      const recordingTemporary = temporaryModeRef.current
+      const recordingTemporaryGeneration = temporaryGenerationRef.current
       recognition.onresult = (event) => {
         const transcript = event.results[0]?.[0]?.transcript
-        if (transcript) setDraftForConversation(recordingConversationId, (current) => `${current}${current.trim() ? ' ' : ''}${transcript}`)
+        if (transcript) {
+          if (recordingTemporary) {
+            if (temporaryModeRef.current && temporaryGenerationRef.current === recordingTemporaryGeneration) setTemporaryDraft((current) => `${current}${current.trim() ? ' ' : ''}${transcript}`)
+          }
+          else setDraftForConversation(recordingConversationId, (current) => `${current}${current.trim() ? ' ' : ''}${transcript}`)
+        }
       }
       recognition.onerror = () => {
         setIsListening(false)
@@ -993,13 +960,33 @@ export default function App() {
     }
   }
 
+  const speakLatestResponse = () => {
+    if (!readAloudEnabled || !('speechSynthesis' in window)) {
+      notify('Turn on read aloud in Voice settings to use this feature.')
+      return
+    }
+    const content = [...messages].reverse().find((message) => message.role === 'assistant' && message.content.trim())?.content
+    if (!content) return
+    const utterance = new SpeechSynthesisUtterance(content)
+    const voices = window.speechSynthesis.getVoices()
+    const preferredVoice = localStorage.getItem('luma-voice-name')
+    if (preferredVoice) utterance.voice = voices.find((voice) => voice.name === preferredVoice) ?? null
+    const rate = Number(localStorage.getItem('luma-voice-rate') ?? '1')
+    utterance.rate = Number.isFinite(rate) ? Math.min(2, Math.max(0.5, rate)) : 1
+    window.speechSynthesis.cancel()
+    window.speechSynthesis.speak(utterance)
+    setVoicePanelOpen(false)
+  }
+
   const attachTextFile = () => {
     setOpenPopover(null)
     textFileRef.current?.click()
   }
 
   const onTextFile = async (event: ChangeEvent<HTMLInputElement>) => {
-    const targetConversationId = activeIdRef.current
+    const fileIsTemporary = temporaryModeRef.current
+    const fileTemporaryGeneration = temporaryGenerationRef.current
+    const targetConversationId = fileIsTemporary ? temporaryConversationRef.current : activeIdRef.current
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
@@ -1014,7 +1001,8 @@ export default function App() {
     }
     try {
       const text = await file.text()
-      const currentDraft = getDraftForConversation(targetConversationId)
+      if (fileIsTemporary && (!temporaryModeRef.current || temporaryGenerationRef.current !== fileTemporaryGeneration)) return
+      const currentDraft = fileIsTemporary ? temporaryDraft : getDraftForConversation(targetConversationId)
       const attachment = appendTextAttachment(currentDraft, file.name, text)
       if (session?.mode === 'live' && attachment.utf8Bytes > LIVE_INPUT_BYTE_LIMIT) {
         notify(`${file.name} and your current draft exceed the 3,500-byte live input limit, including the file label. Shorten the excerpt or draft.`)
@@ -1024,8 +1012,9 @@ export default function App() {
         notify(`${file.name} has more than 3,500 characters. Choose a shorter excerpt to stay within the message limit.`)
         return
       }
-      setDraftForConversation(targetConversationId, attachment.content)
-      if (activeIdRef.current === targetConversationId) {
+      if (fileIsTemporary) setTemporaryDraft(attachment.content)
+      else setDraftForConversation(targetConversationId, attachment.content)
+      if (fileIsTemporary || activeIdRef.current === targetConversationId) {
         setAttachedFileName(file.name)
         composerInputRef.current?.focus()
       }
@@ -1047,6 +1036,7 @@ export default function App() {
         setSelectedModel(model)
         localStorage.setItem('luma-model', model)
         void refreshConversations().catch((error: unknown) => setListError(asError(error)))
+        void refreshWorkspaceData()
         const routeId = activeIdRef.current
         if (routeId) {
           const loadSequence = ++conversationLoadSequenceRef.current
@@ -1071,13 +1061,83 @@ export default function App() {
     void refreshConversations().catch((error: unknown) => setListError(asError(error)))
   }
 
-  const currentTitle = conversations.find((item) => item.id === activeConversationId)?.title
+  const openSettings = (section: SettingsSection = 'account') => {
+    void api.getUsage().then(setUsage).catch(() => {})
+    setSettingsSection(section)
+    setOpenPopover(null)
+    setVoicePanelOpen(false)
+    setMobileNavOpen(false)
+    setShowSettings(true)
+  }
+
+  const toggleTemporaryMode = () => {
+    setOpenPopover(null)
+    setVoicePanelOpen(false)
+    if (temporaryModeRef.current) {
+      clearTemporary()
+      navigate(null)
+      notify('Temporary chat cleared from this view. Temporary chats expire after 24 hours.')
+      return
+    }
+    navigate(null)
+    setNewConversationProjectId(null)
+    temporaryModeRef.current = true
+    temporaryGenerationRef.current += 1
+    setTemporaryMode(true)
+    setTemporaryDraft('')
+    notify('Temporary chats stay out of your history and expire after 24 hours.')
+  }
+
+  const submitProject = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!projectDialog) return
+    const name = dialogValue.trim()
+    if (!name) return
+    try {
+      if (projectDialog.kind === 'create') await api.createProject(name)
+      else if (projectDialog.kind === 'rename') await api.updateProject(projectDialog.project.id, name)
+      else return
+      await refreshProjects()
+      setProjectDialog(null)
+      setDialogValue('')
+      setOpenPopover(null)
+      notify(projectDialog.kind === 'create' ? 'Project created.' : 'Project renamed.')
+    } catch (error) {
+      notify(asError(error))
+    }
+  }
+
+  const deleteProject = async () => {
+    if (!projectDialog || projectDialog.kind !== 'delete') return
+    try {
+      await api.deleteProject(projectDialog.project.id)
+      await Promise.all([refreshProjects(), refreshConversations()])
+      setProjectDialog(null)
+      setOpenPopover(null)
+      notify('Project deleted. Its conversations remain in your history.')
+    } catch (error) {
+      notify(asError(error))
+    }
+  }
+
+  const updateConversation = async (conversation: ConversationSummary, patch: Partial<Pick<ConversationSummary, 'pinned' | 'archived' | 'projectId'>>) => {
+    try {
+      const updated = await api.updateConversation(conversation.id, patch)
+      setConversations((current) => sortedConversations(current.map((item) => item.id === updated.id ? updated : item)))
+      setOpenPopover(null)
+      if (patch.archived && activeIdRef.current === conversation.id) navigate(null)
+    } catch (error) {
+      notify(asError(error))
+    }
+  }
+
+  const currentTitle = isTemporaryConversation ? 'Temporary chat' : conversations.find((item) => item.id === activeConversationId)?.title
   const availableModels = session?.models?.length ? session.models : session ? [session.model] : []
   const currentModel = selectedModel || session?.model || 'Luma'
   const alternateModel = turnError?.scope === 'model'
     ? availableModels.find((model) => model !== (turnError.model || currentModel))
     : undefined
-  const streamInOtherConversation = isSending && streamingConversationId !== activeConversationId
+  const streamInOtherConversation = isSending && streamingConversationId !== visibleConversationId
 
   const chooseModel = (model: string) => {
     setSelectedModel(model)
@@ -1087,13 +1147,56 @@ export default function App() {
     notify(`${shortModelLabel(model)} will be used for your next message.`)
   }
 
+  if (showSettings && session) {
+    return <Settings
+      initialSection={settingsSection}
+      onClose={() => setShowSettings(false)}
+      profile={profile}
+      onProfileChange={setProfile}
+      theme={themeChoice}
+      onThemeChange={setThemeChoice}
+      usage={usage}
+      session={session}
+      currentModel={currentModel}
+      onHistoryChange={() => { void refreshConversations().catch((error: unknown) => notify(asError(error))) }}
+    />
+  }
+
+  const profileName = profile?.nickname?.trim() || profile?.displayName?.trim() || 'Guest'
+  const profileInitials = (profile?.displayName?.trim() || profile?.nickname?.trim() || 'G')
+    .split(/\s+/).slice(0, 2).map((part) => part[0]).join('').toUpperCase()
+  const profileUsage = usage?.models.find((item) => item.model === currentModel)
+  const renderConversation = (conversation: ConversationSummary, marker?: 'pinned' | 'project') => (
+    <SideConversation
+      key={`${marker ?? 'recent'}:${conversation.id}`}
+      conversation={conversation}
+      active={activeConversationId === conversation.id}
+      menuOpen={openPopover === `history:${conversation.id}`}
+      onOpen={() => openConversation(conversation.id)}
+      onMenu={() => setOpenPopover((current) => current === `history:${conversation.id}` ? null : `history:${conversation.id}`)}
+      onRename={() => {
+        setDialog({ kind: 'rename', conversation })
+        setDialogValue(conversation.title)
+        setOpenPopover(null)
+      }}
+      onDelete={() => {
+        setDialog({ kind: 'delete', conversation })
+        setOpenPopover(null)
+      }}
+      onPin={() => void updateConversation(conversation, { pinned: !conversation.pinned })}
+      onArchive={() => void updateConversation(conversation, { archived: true })}
+      onMoveTo={(projectId) => void updateConversation(conversation, { projectId })}
+      projects={projects}
+    />
+  )
+
   return (
     <div className={`app-shell theme-${resolvedTheme}`}>
       {mobileNavOpen && <button className="mobile-scrim" type="button" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />}
       <aside className={`sidebar ${sidebarOpen ? 'sidebar-open' : 'sidebar-closed'} ${mobileNavOpen ? 'mobile-open' : ''}`} aria-label="Conversation sidebar">
         <div className="sidebar-top">
           <button className="brand-button" type="button" onClick={() => navigate(null)} aria-label="Luma home">
-            <LogoMark /><span>Luma</span>
+            <span>Luma</span><Icon className="brand-chevron" name="chevron" size={14} />
           </button>
           <div className="sidebar-top-actions">
             <button className="icon-button sidebar-icon" type="button" aria-label="Search conversations" title="Search conversations · Ctrl K" onClick={() => {
@@ -1105,13 +1208,51 @@ export default function App() {
               <Icon name="search" size={18} />
             </button>
             <button className="icon-button sidebar-icon sidebar-collapse" type="button" aria-label="Hide sidebar" title="Hide sidebar" onClick={() => setSidebarOpen(false)}>
-              <Icon name="menu" size={18} />
+              <Icon name="panel" size={18} />
             </button>
           </div>
         </div>
-        <button className="new-chat-button" type="button" onClick={() => navigate(null)} data-testid="new-chat">
-          <Icon name="plus" size={18} /><span>New chat</span>
-        </button>
+        <nav className="sidebar-navigation" aria-label="Main navigation">
+          <button className="new-chat-button" type="button" onClick={() => { setNewConversationProjectId(null); navigate(null) }} data-testid="new-chat">
+            <Icon name="edit" size={18} /><span>New chat</span>
+          </button>
+          <div className="sidebar-nav-wrap" data-popover-root>
+            <button className="sidebar-nav-button" type="button" aria-haspopup="menu" aria-expanded={openPopover === 'templates'} onClick={() => setOpenPopover((value) => value === 'templates' ? null : 'templates')} data-testid="templates-nav">
+              <Icon name="briefcase" size={17} /><span>Templates</span>
+            </button>
+            {openPopover === 'templates' && <div className="popover sidebar-action-menu" role="menu" aria-label="Prompt templates" data-testid="templates-menu">
+              <div className="sidebar-action-heading">Start with a prompt</div>
+              {suggestions.map((suggestion) => <button key={suggestion.title} type="button" role="menuitem" onClick={() => { setOpenPopover(null); chooseSuggestion(suggestion.prompt) }}>
+                <Icon name={suggestion.icon} size={16} /><span>{suggestion.title}</span>
+              </button>)}
+            </div>}
+          </div>
+          <button className="sidebar-nav-button" type="button" onClick={() => setCollapsedSections((current) => ({ ...current, projects: false }))} data-testid="projects-nav">
+            <Icon name="folder" size={17} /><span>Projects</span><span className="sidebar-nav-count">{projects.length || ''}</span>
+          </button>
+          <div className="sidebar-nav-wrap" data-popover-root>
+            <button className="sidebar-nav-button" type="button" aria-haspopup="menu" aria-expanded={openPopover === 'tools'} onClick={() => setOpenPopover((value) => value === 'tools' ? null : 'tools')} data-testid="tools-nav">
+              <Icon name="grid" size={17} /><span>Tools</span><Icon className="nav-trailing" name="chevron" size={14} />
+            </button>
+            {openPopover === 'tools' && <div className="popover sidebar-action-menu" role="menu" aria-label="Tools">
+              <div className="sidebar-action-heading">Use a browser tool</div>
+              <button type="button" role="menuitem" onClick={() => { setOpenPopover(null); attachTextFile() }}><Icon name="paperclip" size={16} />Attach a text file</button>
+              <button type="button" role="menuitem" onClick={() => { setOpenPopover(null); navigate(null); window.setTimeout(() => setVoicePanelOpen(true), 0) }}><Icon name="waveform" size={16} />Voice tools</button>
+              <button type="button" role="menuitem" onClick={() => { setOpenPopover(null); setOpenPopover('templates') }}><Icon name="briefcase" size={16} />Prompt templates</button>
+            </div>}
+          </div>
+          <div className="sidebar-nav-wrap" data-popover-root>
+            <button className="sidebar-nav-button" type="button" aria-haspopup="menu" aria-expanded={openPopover === 'more'} onClick={() => setOpenPopover((value) => value === 'more' ? null : 'more')} data-testid="more-nav">
+              <Icon name="more" size={17} /><span>More</span><Icon className="nav-trailing" name="chevron" size={14} />
+            </button>
+            {openPopover === 'more' && <div className="popover sidebar-action-menu" role="menu" aria-label="More Luma options">
+              <button type="button" role="menuitem" onClick={() => openSettings('archived')}><Icon name="archive" size={16} />Archived chats</button>
+              <button type="button" role="menuitem" onClick={() => openSettings('shortcuts')}><Icon name="keyboard" size={16} />Keyboard shortcuts</button>
+              <button type="button" role="menuitem" onClick={() => openSettings('help')}><Icon name="info" size={16} />Help</button>
+              <button type="button" role="menuitem" onClick={() => openSettings('data')}><Icon name="settings" size={16} />Data &amp; privacy</button>
+            </div>}
+          </div>
+        </nav>
         {searchOpen && (
           <div className="sidebar-search">
             <Icon name="search" size={16} />
@@ -1131,40 +1272,58 @@ export default function App() {
             }}><Icon name="close" size={16} /></button>
           </div>
         )}
-        <div className="history-label">{searchOpen && searchQuery.trim() ? 'Search results' : 'Recent'}</div>
         <div className="conversation-list" data-testid="conversation-list">
           {listError ? (
             <div className="sidebar-empty sidebar-error">
               <span>{listError}</span><button type="button" onClick={retryConversationList}>Try again</button>
             </div>
-          ) : groupConversations.length ? groupConversations.map((group) => (
-            <section className="history-group" key={group.title} aria-label={group.title}>
-              {!searchOpen && <h2>{group.title}</h2>}
-              {group.items.map((conversation) => (
-                <SideConversation
-                  key={conversation.id}
-                  conversation={conversation}
-                  active={activeConversationId === conversation.id}
-                  menuOpen={openPopover === `history:${conversation.id}`}
-                  onOpen={() => openConversation(conversation.id)}
-                  onMenu={() => setOpenPopover((current) => current === `history:${conversation.id}` ? null : `history:${conversation.id}`)}
-                  onRename={() => {
-                    setDialog({ kind: 'rename', conversation })
-                    setDialogValue(conversation.title)
-                    setOpenPopover(null)
-                  }}
-                  onDelete={() => {
-                    setDialog({ kind: 'delete', conversation })
-                    setOpenPopover(null)
-                  }}
-                />
-              ))}
+          ) : searchOpen && searchQuery.trim() ? (
+            groupConversations.length ? groupConversations.map((group) => <section className="history-group" key={group.title} aria-label={group.title}>{group.items.map((conversation) => renderConversation(conversation))}</section>) : <div className="sidebar-empty"><span>No conversations match that search.</span></div>
+          ) : <>
+            <section className="sidebar-section" aria-label="Pinned chats" data-testid="pinned-section">
+              <button className="section-heading" type="button" aria-expanded={!collapsedSections.pinned} onClick={() => setCollapsedSections((current) => ({ ...current, pinned: !current.pinned }))}>
+                <span>Pinned</span><Icon className={collapsedSections.pinned ? '' : 'is-open'} name="chevron" size={14} />
+              </button>
+              {!collapsedSections.pinned && (conversations.filter((conversation) => conversation.pinned && !conversation.archived && !conversation.temporary).length
+                ? conversations.filter((conversation) => conversation.pinned && !conversation.archived && !conversation.temporary).map((conversation) => renderConversation(conversation, 'pinned'))
+                : <div className="sidebar-empty compact">Pin a conversation to keep it handy.</div>)}
             </section>
-          )) : (
-            <div className="sidebar-empty">
-              <span>{searchOpen && searchQuery.trim() ? 'No conversations match that search.' : 'Your conversations will appear here.'}</span>
-            </div>
-          )}
+            <section className="sidebar-section" aria-label="Projects" data-testid="projects-section">
+              <div className="section-heading-row">
+                <button className="section-heading" type="button" aria-expanded={!collapsedSections.projects} onClick={() => setCollapsedSections((current) => ({ ...current, projects: !current.projects }))}>
+                  <span>Projects</span><Icon className={collapsedSections.projects ? '' : 'is-open'} name="chevron" size={14} />
+                </button>
+                <button className="icon-button section-add" type="button" aria-label="Create project" title="Create project" onClick={() => { setProjectDialog({ kind: 'create' }); setDialogValue('') }} data-testid="create-project"><Icon name="plus" size={16} /></button>
+              </div>
+              {!collapsedSections.projects && (projects.length ? projects.map((project) => (
+                <div className="project-section" key={project.id}>
+                  <div className="project-row" data-popover-root>
+                    <button className="project-toggle" type="button" aria-expanded={!collapsedProjects[project.id]} onClick={() => setCollapsedProjects((current) => ({ ...current, [project.id]: !current[project.id] }))}>
+                      <Icon className={collapsedProjects[project.id] ? '' : 'is-open'} name="chevron" size={13} /><Icon name="folder" size={15} /><span>{project.name}</span>
+                    </button>
+                    <button className="icon-button project-more" type="button" aria-label={`Options for ${project.name}`} aria-haspopup="menu" aria-expanded={openPopover === `project:${project.id}`} onClick={() => setOpenPopover((current) => current === `project:${project.id}` ? null : `project:${project.id}`)}><Icon name="more" size={16} /></button>
+                    {openPopover === `project:${project.id}` && <div className="popover history-menu project-menu" role="menu">
+                      <button type="button" role="menuitem" onClick={() => { setNewConversationProjectId(project.id); navigate(null); setOpenPopover(null) }}><Icon name="plus" size={16} />New chat in project</button>
+                      <button type="button" role="menuitem" onClick={() => { setProjectDialog({ kind: 'rename', project }); setDialogValue(project.name); setOpenPopover(null) }}><Icon name="edit" size={16} />Rename project</button>
+                      <button type="button" role="menuitem" onClick={() => { setProjectDialog({ kind: 'delete', project }); setOpenPopover(null) }}><Icon name="trash" size={16} />Delete project</button>
+                    </div>}
+                  </div>
+                  {!collapsedProjects[project.id] && conversations.filter((conversation) => conversation.projectId === project.id && !conversation.pinned && !conversation.archived && !conversation.temporary).map((conversation) => renderConversation(conversation, 'project'))}
+                </div>
+              )) : <div className="sidebar-empty compact">Create a project to group related chats.</div>)}
+            </section>
+            <section className="sidebar-section" aria-label="Recent conversations" data-testid="recents-section">
+              <button className="section-heading" type="button" aria-expanded={!collapsedSections.recents} onClick={() => setCollapsedSections((current) => ({ ...current, recents: !current.recents }))}>
+                <span>Recents</span><Icon className={collapsedSections.recents ? '' : 'is-open'} name="chevron" size={14} />
+              </button>
+              {!collapsedSections.recents && (groupConversations.length ? groupConversations.map((group) => (
+                <section className="history-group" key={group.title} aria-label={group.title}>
+                  <h2>{group.title}</h2>
+                  {group.items.map((conversation) => renderConversation(conversation))}
+                </section>
+              )) : <div className="sidebar-empty compact">Your conversations will appear here.</div>)}
+            </section>
+          </>}
         </div>
         <div className="sidebar-footer" data-popover-root>
           {streamInOtherConversation && (
@@ -1174,24 +1333,22 @@ export default function App() {
             </div>
           )}
           <button className="profile-button" type="button" aria-haspopup="menu" aria-expanded={openPopover === 'profile'} onClick={() => setOpenPopover((value) => value === 'profile' ? null : 'profile')} data-testid="profile-menu-trigger">
-            <span className="profile-avatar">P</span>
-            <span className="profile-copy"><strong>Personal</strong><small>Workspace</small></span>
-            <Icon className="profile-more" name="more" size={17} />
+            <span className="profile-avatar">{profileInitials}</span>
+            <span className="profile-copy"><strong>{profileName}</strong><small>{profileUsage ? `${profileUsage.requests}/${profileUsage.requestLimit} requests · Guest` : session?.mode === 'demo' ? 'Guest · Demo mode' : 'Guest · Live session'}</small></span>
+            <span className="usage-ring" style={{ '--usage-progress': `${profileUsage ? Math.min(100, profileUsage.requests / Math.max(1, profileUsage.requestLimit) * 100) : 0}%` } as CSSProperties} aria-label={profileUsage ? `${profileUsage.requests} of ${profileUsage.requestLimit} requests used` : 'Usage details'} />
           </button>
           {openPopover === 'profile' && (
-            <div className="popover profile-menu" role="menu" data-testid="theme-menu">
-              <div className="profile-menu-heading">Appearance</div>
-              {([
-                ['light', 'Light', 'sun'],
-                ['dark', 'Dark', 'moon'],
-                ['system', 'System', 'monitor'],
-              ] as const).map(([value, label, icon]) => (
-                <button key={value} type="button" role="menuitemradio" aria-checked={themeChoice === value} onClick={() => setThemeChoice(value)}>
-                  <Icon name={icon} size={16} /> {label}
-                  {themeChoice === value && <Icon className="menu-check" name="check" size={15} />}
-                </button>
-              ))}
-              <div className="profile-menu-note">Theme preference is saved on this device.</div>
+            <div className="popover profile-menu" role="menu" data-testid="profile-menu">
+              <div className="profile-popover-account"><span className="profile-avatar">{profileInitials}</span><span><strong>{profileName}</strong><small>{session?.mode === 'demo' ? 'Guest · Demo mode' : 'Guest session'}</small></span></div>
+              <button type="button" role="menuitem" onClick={() => openSettings('account')}><Icon name="user" size={16} />Profile</button>
+              <button type="button" role="menuitem" onClick={() => openSettings('usage')}><Icon name="waveform" size={16} />Usage</button>
+              <button type="button" role="menuitem" onClick={() => openSettings('personalization')}><Icon name="sparkle" size={16} />Personalization</button>
+              <button type="button" role="menuitem" onClick={() => openSettings('voice')}><Icon name="volume" size={16} />Voice</button>
+              <button type="button" role="menuitem" onClick={() => openSettings('general')}><Icon name="settings" size={16} />Settings</button>
+              <button type="button" role="menuitem" onClick={() => openSettings('appearance')}><Icon name="sun" size={16} />Appearance</button>
+              <button type="button" role="menuitem" onClick={() => openSettings('data')}><Icon name="settings" size={16} />Data &amp; privacy</button>
+              <button type="button" role="menuitem" onClick={() => openSettings('help')}><Icon name="info" size={16} />Help</button>
+              {profileUsage && <div className="profile-menu-note">{profileUsage.requests} of {profileUsage.requestLimit} requests · {profileUsage.reservedTokens.toLocaleString()} of {profileUsage.tokenLimit.toLocaleString()} tokens</div>}
             </div>
           )}
         </div>
@@ -1202,7 +1359,7 @@ export default function App() {
           <div className="topbar-left">
             {!sidebarOpen && (
               <button className="icon-button topbar-menu" type="button" aria-label="Show sidebar" title="Show sidebar" onClick={() => setSidebarOpen(true)}>
-                <Icon name="menu" size={19} />
+                <Icon name="panel" size={19} />
               </button>
             )}
             <button className="mobile-menu-button icon-button" type="button" aria-label="Open conversations" onClick={() => setMobileNavOpen(true)}>
@@ -1211,6 +1368,8 @@ export default function App() {
           </div>
           <div className="topbar-right">
             {currentTitle && <span className="topbar-conversation-title" title={currentTitle}>{currentTitle}</span>}
+            {temporaryMode && <span className="temporary-status" role="status">Temporary · expires after 24 hours</span>}
+            <button className={`icon-button temporary-toggle ${temporaryMode ? 'is-active' : ''}`} type="button" aria-label={temporaryMode ? 'Leave temporary chat' : 'Start a temporary chat'} title={temporaryMode ? 'Leave temporary chat' : 'Start a temporary chat'} aria-pressed={temporaryMode} onClick={toggleTemporaryMode} data-testid="temporary-mode"><Icon name="glasses" size={19} /></button>
           </div>
         </header>
 
@@ -1224,8 +1383,8 @@ export default function App() {
           </div>
         ) : !session ? (
           <div className="connection-state" aria-label="Connecting to Luma"><div className="loading-mark"><LogoMark /><span className="loading-pulse" /></div></div>
-        ) : activeConversationId ? (
-          <section className="chat-stage chat-stage-conversation" aria-label="Conversation">
+        ) : visibleConversationId ? (
+          <section className={`chat-stage chat-stage-conversation ${isTemporaryConversation ? 'is-temporary' : ''}`} aria-label={isTemporaryConversation ? 'Temporary conversation' : 'Conversation'}>
             <div className="conversation-scroll" ref={messageScrollRef} onScroll={(event) => {
               const target = event.currentTarget
               followMessagesRef.current = target.scrollHeight - target.scrollTop - target.clientHeight < 100
@@ -1292,6 +1451,13 @@ export default function App() {
                 onChooseModel={chooseModel}
                 modelOpen={openPopover === 'model'}
                 onToggleModel={() => setOpenPopover((value) => value === 'model' ? null : 'model')}
+                voicePanelOpen={voicePanelOpen}
+                onToggleVoicePanel={() => setVoicePanelOpen((value) => !value)}
+                onToggleVoice={toggleVoice}
+                onSpeakLatest={speakLatestResponse}
+                canSpeakLatest={canSpeakLatest}
+                readAloudEnabled={readAloudEnabled}
+                onOpenVoiceSettings={() => openSettings('voice')}
               />
               <p className="disclaimer">Luma can make mistakes. Avoid sharing passwords or payment details.</p>
             </div>
@@ -1300,7 +1466,9 @@ export default function App() {
           <section className="chat-stage chat-stage-home" aria-label="Start a conversation">
             {streamInOtherConversation && <div className="active-stream-banner"><span className="status-dot" /> A response is running in another chat <button type="button" onClick={() => void stopTurn()}>Stop</button></div>}
             <div className="home-center">
-              <h1>What’s on your mind today?</h1>
+              <h1>Hey, {profile?.nickname?.trim() || 'there'}. Ready to dive in?</h1>
+              {newConversationProjectId && !temporaryMode && projects.find((project) => project.id === newConversationProjectId) && <div className="project-context-label"><Icon name="folder" size={15} /><span>In {projects.find((project) => project.id === newConversationProjectId)?.name}</span><button type="button" aria-label="Remove project context" onClick={() => setNewConversationProjectId(null)}><Icon name="close" size={14} /></button></div>}
+              {temporaryMode && <p className="temporary-explainer">This chat won’t appear in history and will expire after 24 hours.</p>}
               <div className="home-composer">
                 {turnError && <TurnErrorNotice error={turnError} currentModel={currentModel} alternativeModel={alternateModel} onSwitchModel={chooseModel} onDismiss={() => setTurnError(null)} />}
                 {attachedFileName && <div className="attachment-chip"><Icon name="file" size={14} /> {attachedFileName}<button type="button" aria-label="Remove attached file" onClick={() => {
@@ -1328,12 +1496,19 @@ export default function App() {
                   onChooseModel={chooseModel}
                   modelOpen={openPopover === 'model'}
                   onToggleModel={() => setOpenPopover((value) => value === 'model' ? null : 'model')}
+                  voicePanelOpen={voicePanelOpen}
+                  onToggleVoicePanel={() => setVoicePanelOpen((value) => !value)}
+                  onToggleVoice={toggleVoice}
+                  onSpeakLatest={speakLatestResponse}
+                  canSpeakLatest={canSpeakLatest}
+                  readAloudEnabled={readAloudEnabled}
+                  onOpenVoiceSettings={() => openSettings('voice')}
                 />
               </div>
               <div className="suggestion-grid" aria-label="Suggested prompts">
-                {suggestions.map((suggestion) => (
+                {suggestions.map((suggestion, index) => (
                   <button className="suggestion-card" type="button" key={suggestion.title} onClick={() => chooseSuggestion(suggestion.prompt)} disabled={isSending}>
-                    <span className="suggestion-icon"><Icon name={suggestion.icon} size={17} /></span>
+                    <span className={`suggestion-icon suggestion-icon-${index}`}><Icon name={suggestion.icon} size={17} /></span>
                     <span className="suggestion-copy"><strong>{suggestion.title}</strong></span>
                     <Icon className="suggestion-arrow" name="arrow" size={15} />
                   </button>
@@ -1372,6 +1547,35 @@ export default function App() {
                 <button className="danger-button" type="button" onClick={() => void submitDelete()}>Delete conversation</button>
               </div>
             </div>
+          )}
+        </div>
+      )}
+
+      {projectDialog && (
+        <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => {
+          if (event.target === event.currentTarget) setProjectDialog(null)
+        }}>
+          {projectDialog.kind === 'delete' ? (
+            <div className="dialog-card" role="dialog" aria-modal="true" aria-labelledby="delete-project-heading">
+              <div className="dialog-icon danger-icon"><Icon name="folder" size={20} /></div>
+              <h2 id="delete-project-heading">Delete this project?</h2>
+              <p>“{projectDialog.project.name}” will be removed. Its conversations will remain in your history.</p>
+              <div className="dialog-actions">
+                <button className="secondary-button" type="button" onClick={() => setProjectDialog(null)}>Cancel</button>
+                <button className="danger-button" type="button" onClick={() => void deleteProject()} data-testid="delete-project-confirm">Delete project</button>
+              </div>
+            </div>
+          ) : (
+            <form className="dialog-card" role="dialog" aria-modal="true" aria-labelledby="project-heading" onSubmit={(event) => void submitProject(event)}>
+              <h2 id="project-heading">{projectDialog.kind === 'create' ? 'Create a project' : 'Rename project'}</h2>
+              <p>Group related conversations so they’re easier to find.</p>
+              <label htmlFor="project-name">Project name</label>
+              <input id="project-name" type="text" maxLength={60} value={dialogValue} onChange={(event) => setDialogValue(event.target.value)} autoFocus data-testid="project-name" />
+              <div className="dialog-actions">
+                <button className="secondary-button" type="button" onClick={() => setProjectDialog(null)}>Cancel</button>
+                <button className="primary-button" type="submit" disabled={!dialogValue.trim()}>{projectDialog.kind === 'create' ? 'Create project' : 'Save'}</button>
+              </div>
+            </form>
           )}
         </div>
       )}

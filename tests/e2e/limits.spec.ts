@@ -31,7 +31,10 @@ async function installMockApi(page: Page, options: {
     }
     const state: {
       turnRequests: Array<Record<string, unknown>>
-      conversations: Array<{ id: string; title: string; updatedAt: string }>
+      conversations: Array<{ id: string; title: string; updatedAt: string; pinned: boolean; archived: boolean; projectId: string | null; temporary: boolean }>
+      temporaryConversations: Array<{ id: string; title: string; updatedAt: string; pinned: boolean; archived: boolean; projectId: string | null; temporary: boolean }>
+      projects: Array<{ id: string; name: string }>
+      profile: { displayName: string; nickname: string; customInstructions: string }
       messages: Array<Record<string, unknown>>
       currentId: string | null
       assistantCount: number
@@ -40,6 +43,9 @@ async function installMockApi(page: Page, options: {
     } = {
       turnRequests: [],
       conversations: [],
+      temporaryConversations: [],
+      projects: [],
+      profile: { displayName: '', nickname: '', customInstructions: '' },
       messages: [],
       currentId: null,
       assistantCount: 0,
@@ -50,8 +56,8 @@ async function installMockApi(page: Page, options: {
     if (seedConversations) {
       const updatedAt = new Date().toISOString()
       state.conversations = [
-        { id: 'existing-a', title: 'Chat A', updatedAt },
-        { id: 'existing-b', title: 'Chat B', updatedAt },
+        { id: 'existing-a', title: 'Chat A', updatedAt, pinned: false, archived: false, projectId: null, temporary: false },
+        { id: 'existing-b', title: 'Chat B', updatedAt, pinned: false, archived: false, projectId: null, temporary: false },
       ]
     }
     Object.defineProperty(window, '__lumaMock', { value: state, configurable: false })
@@ -73,38 +79,68 @@ async function installMockApi(page: Page, options: {
         sessionReady = true
         return jsonResponse(config)
       }
-      if (url.pathname.startsWith('/api/conversations') && !sessionReady) {
+      if (url.pathname !== '/api/session' && !sessionReady) {
         state.prematureRequests += 1
         return jsonResponse({ detail: 'Session cookie has not been initialized.' }, 401)
       }
+      if (url.pathname === '/api/profile' && method === 'GET') return jsonResponse(state.profile)
+      if (url.pathname === '/api/profile' && method === 'PATCH') {
+        state.profile = { ...state.profile, ...JSON.parse(String(init?.body ?? '{}')) as Partial<typeof state.profile> }
+        return jsonResponse(state.profile)
+      }
+      if (url.pathname === '/api/usage' && method === 'GET') return jsonResponse({ resetAt: new Date(Date.now() + 86_400_000).toISOString(), models: [] })
+      if (url.pathname === '/api/projects' && method === 'GET') return jsonResponse({ projects: state.projects })
+      if (url.pathname === '/api/projects' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { name: string }
+        const project = { id: `project-${state.projects.length + 1}`, name: body.name }
+        state.projects.push(project)
+        return jsonResponse(project)
+      }
+      const projectDetail = /^\/api\/projects\/([^/]+)$/.exec(url.pathname)
+      if (projectDetail && method === 'PATCH') {
+        const project = state.projects.find((item) => item.id === decodeURIComponent(projectDetail[1]))
+        if (!project) return jsonResponse({ detail: 'Project not found.' }, 404)
+        project.name = (JSON.parse(String(init?.body ?? '{}')) as { name: string }).name
+        return jsonResponse(project)
+      }
+      if (projectDetail && method === 'DELETE') {
+        state.projects = state.projects.filter((item) => item.id !== decodeURIComponent(projectDetail[1]))
+        state.conversations = state.conversations.map((item) => item.projectId === decodeURIComponent(projectDetail[1]) ? { ...item, projectId: null } : item)
+        return new Response(null, { status: 204 })
+      }
       if (url.pathname === '/api/conversations' && method === 'GET') {
         const query = (url.searchParams.get('q') ?? '').toLowerCase()
-        return jsonResponse({ conversations: state.conversations.filter((item) => item.title.toLowerCase().includes(query)) })
+        const archived = url.searchParams.get('archived') === 'true'
+        return jsonResponse({ conversations: state.conversations.filter((item) => item.archived === archived && item.title.toLowerCase().includes(query)) })
       }
       if (url.pathname === '/api/conversations' && method === 'POST') {
         if (createDelayMs) await wait(createDelayMs)
-        const id = 'conversation-1'
-        const conversation = { id, title: 'New conversation', updatedAt: new Date().toISOString() }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { temporary?: boolean; projectId?: string }
+        const list = body.temporary ? state.temporaryConversations : state.conversations
+        const id = `conversation-${state.conversations.length + state.temporaryConversations.length + 1}`
+        const conversation = { id, title: 'New conversation', updatedAt: new Date().toISOString(), pinned: false, archived: false, projectId: body.temporary ? null : body.projectId ?? null, temporary: Boolean(body.temporary) }
         state.currentId = id
-        state.conversations = [conversation]
+        list.unshift(conversation)
         return jsonResponse(conversation)
       }
 
       const detail = /^\/api\/conversations\/([^/]+)$/.exec(url.pathname)
       if (detail && method === 'GET') {
-        const conversation = state.conversations.find((item) => item.id === decodeURIComponent(detail[1]))
+        const conversation = [...state.conversations, ...state.temporaryConversations].find((item) => item.id === decodeURIComponent(detail[1]))
         if (!conversation) return jsonResponse({ detail: 'Conversation not found.' }, 404)
         return jsonResponse({ ...conversation, messages: state.messages })
       }
       if (detail && method === 'PATCH') {
-        const body = JSON.parse(String(init?.body ?? '{}')) as { title?: string }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { title?: string; pinned?: boolean; archived?: boolean; projectId?: string | null }
         const conversation = state.conversations.find((item) => item.id === decodeURIComponent(detail[1]))
         if (!conversation) return jsonResponse({ detail: 'Conversation not found.' }, 404)
-        conversation.title = body.title ?? conversation.title
+        Object.assign(conversation, body)
+        if (body.archived) conversation.pinned = false
         return jsonResponse(conversation)
       }
       if (detail && method === 'DELETE') {
         state.conversations = state.conversations.filter((item) => item.id !== decodeURIComponent(detail[1]))
+        state.temporaryConversations = state.temporaryConversations.filter((item) => item.id !== decodeURIComponent(detail[1]))
         return new Response(null, { status: 204 })
       }
       if (url.pathname.endsWith('/stop') && method === 'POST') {
@@ -212,12 +248,13 @@ async function turnRequests(page: Page) {
 
 test('desktop and mobile home screens remain usable at both viewport sizes', async ({ page }) => {
   await mockPage(page)
-  await page.setViewportSize({ width: 1472, height: 695 })
-  await expect(page.getByRole('heading', { name: 'What’s on your mind today?' })).toBeVisible()
+  await page.setViewportSize({ width: 1472, height: 750 })
+  await expect(page.getByRole('heading', { name: 'Hey, there. Ready to dive in?' })).toBeVisible()
   await expect(page.getByTestId('model-selector')).toContainText('Qwen3-1.7B')
   await expect(page.getByTestId('composer-input')).toBeVisible()
   await expect(page.getByRole('button', { name: /Explain a complex idea simply/ })).toBeVisible()
-  await expect(page.getByRole('button', { name: /ช่วยอธิบายเรื่องยาก พร้อมยกตัวอย่าง/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /ช่วยวางแผนเที่ยวกรุงเทพฯ แบบสบาย ๆ/ })).toBeVisible()
+  await expect(page.locator('.suggestion-card')).toHaveCount(3)
   const desktopSidebar = await page.locator('.sidebar').boundingBox()
   expect(desktopSidebar?.width).toBe(280)
 
@@ -225,11 +262,15 @@ test('desktop and mobile home screens remain usable at both viewport sizes', asy
   if (process.env.UPDATE_SCREENSHOTS === '1') {
     await mkdir(screenshotDirectory, { recursive: true })
     await page.screenshot({ path: resolve(screenshotDirectory, 'luma-desktop.png'), fullPage: true })
+    await page.getByTestId('profile-menu-trigger').click()
+    await expect(page.getByTestId('profile-menu')).toBeVisible()
+    await page.screenshot({ path: resolve(screenshotDirectory, 'luma-profile.png'), fullPage: true })
+    await page.getByTestId('profile-menu-trigger').click()
   }
 
   await page.setViewportSize({ width: 390, height: 844 })
   await page.waitForTimeout(280)
-  await expect(page.getByRole('heading', { name: 'What’s on your mind today?' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Hey, there. Ready to dive in?' })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   if (process.env.UPDATE_SCREENSHOTS === '1') {
     await page.screenshot({ path: resolve(screenshotDirectory, 'luma-mobile.png'), fullPage: true })
@@ -247,7 +288,9 @@ test('the model picker and theme setting persist their choices locally', async (
   expect(await page.evaluate(() => localStorage.getItem('luma-model'))).toBe('Qwen3-0.6B')
 
   await page.getByTestId('profile-menu-trigger').click()
-  await page.getByRole('menuitemradio', { name: 'Light' }).click()
+  await page.getByRole('menuitem', { name: 'Appearance' }).click()
+  await page.getByTestId('settings-nav-appearance').click()
+  await page.getByTestId('settings-theme-light').click()
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('light')
   await expect.poll(() => page.evaluate(() => localStorage.getItem('luma-theme'))).toBe('light')
 
@@ -328,6 +371,7 @@ test('streamed text appears before completion and Stop ends the response', async
   await expect(page.getByTestId('stop-button')).toBeVisible()
   await page.getByTestId('stop-button').click()
   await expect(answer).toContainText('Response stopped')
+  await expect(page.getByTestId('stop-button')).toBeHidden()
   await page.getByTestId('model-selector').click()
   await page.getByRole('radio', { name: /Qwen3-0.6B/ }).click()
   await expect(page.getByTestId('model-selector')).toContainText('Qwen3-0.6B')
@@ -398,6 +442,62 @@ test('a late stop response cannot overwrite a completed stream', async ({ page }
   await page.waitForFunction(() => (window as unknown as { __lumaMock: { stopCompleted: boolean } }).__lumaMock.stopCompleted)
   await expect(answer).not.toContainText('Response stopped')
   await expect(answer.getByTestId('regenerate-button')).toBeVisible()
+})
+
+test('project conversations can be created in context, pinned, and archived', async ({ page }) => {
+  await mockPage(page)
+  await page.getByTestId('projects-nav').click()
+  await page.getByTestId('create-project').click()
+  await page.getByTestId('project-name').fill('Field notes')
+  await page.getByRole('dialog').getByRole('button', { name: 'Create project' }).click()
+  await expect(page.getByText('Field notes')).toBeVisible()
+
+  await page.getByRole('button', { name: 'Options for Field notes' }).click()
+  await page.getByRole('menuitem', { name: 'New chat in project' }).click()
+  await expect(page.locator('.project-context-label')).toContainText('In Field notes')
+  await page.getByTestId('composer-input').fill('Summarize the next steps for this project.')
+  await page.getByTestId('send-button').click()
+  await expect(page.getByTestId('assistant-message').last()).toContainText('A useful answer')
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __lumaMock: { conversations: Array<{ projectId: string | null }> } }).__lumaMock.conversations[0]?.projectId)).toBe('project-1')
+
+  await page.getByRole('button', { name: 'Options for Field notes' }).click()
+  await page.getByRole('menuitem', { name: 'Delete project' }).click()
+  await page.getByTestId('delete-project-confirm').click()
+  await expect(page.getByTestId('conversation-item')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __lumaMock: { conversations: Array<{ projectId: string | null }> } }).__lumaMock.conversations[0]?.projectId)).toBeNull()
+
+  const row = page.getByTestId('conversation-item').first()
+  await row.getByTestId('conversation-menu').click()
+  await row.getByTestId('pin-conversation').click()
+  await page.getByTestId('pinned-section').getByRole('button', { name: /Pinned/ }).click()
+  const pinned = page.getByTestId('conversation-item').filter({ hasText: 'New conversation' })
+  await expect(pinned).toBeVisible()
+  await pinned.getByTestId('conversation-menu').click()
+  await pinned.getByTestId('archive-conversation').click()
+  await expect(page.getByTestId('conversation-item')).toHaveCount(0)
+  await expect(page).toHaveURL('/')
+})
+
+test('temporary chats stay out of the URL and history, then clear when left', async ({ page }) => {
+  await mockPage(page)
+  await page.getByTestId('temporary-mode').click()
+  await expect(page.getByText('This chat won’t appear in history and will expire after 24 hours.')).toBeVisible()
+  await page.getByTestId('composer-input').fill('This private draft should not be saved locally.')
+  await page.getByTestId('send-button').click()
+  await expect(page.getByTestId('assistant-message').last()).toContainText('A useful answer')
+  await expect(page).toHaveURL('/')
+  await expect(page.getByTestId('conversation-item')).toHaveCount(0)
+  const temporaryData = await page.evaluate(() => {
+    const mock = (window as unknown as { __lumaMock: { conversations: unknown[]; temporaryConversations: Array<{ temporary: boolean }> } }).__lumaMock
+    return { historyCount: mock.conversations.length, temporary: mock.temporaryConversations[0]?.temporary, url: window.location.pathname, localStorage: JSON.stringify(localStorage) }
+  })
+  expect(temporaryData).toMatchObject({ historyCount: 0, temporary: true, url: '/' })
+  expect(temporaryData.localStorage).not.toContain('This private draft should not be saved locally.')
+
+  await page.getByTestId('temporary-mode').click()
+  await expect(page.getByRole('heading', { name: 'Hey, there. Ready to dive in?' })).toBeVisible()
+  await expect(page.getByTestId('user-message')).toHaveCount(0)
+  await expect(page).toHaveURL('/')
 })
 
 test('live attachment guard measures the assembled UTF-8 payload including its label', async ({ page }) => {

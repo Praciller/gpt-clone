@@ -13,6 +13,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.config import ModelTarget, Settings
 from app.account_routes import register_account_routes
+from app.auth import resolve_account_context, verify_workspace_header
+from app.auth_routes import register_auth_routes
 from app.errors import ApiError
 from app.generation import (
     ActiveTurn,
@@ -44,6 +46,18 @@ from app.utils import (
 
 def register_routes(app: FastAPI, config: Settings) -> None:
     async def current_session_id(request: Request, response: Response) -> str:
+        account = await resolve_account_context(request, config)
+        bootstrap = (
+            request.url.path == "/api/session" and request.method == "GET"
+        ) or request.url.path.startswith("/api/auth")
+        if not bootstrap:
+            verify_workspace_header(
+                request,
+                account.account_id if account is not None else "guest",
+            )
+        if account is not None:
+            return account.workspace_id
+
         token = request.cookies.get(config.cookie_name)
         session_id: str | None = None
         if token and 20 <= len(token) <= 128:
@@ -53,7 +67,7 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                     """
                     UPDATE sessions
                     SET expires_at = NOW() + ($2 * INTERVAL '1 second')
-                    WHERE token_hash = $1 AND expires_at > NOW()
+                    WHERE token_hash = $1 AND account_id IS NULL AND expires_at > NOW()
                     RETURNING id
                     """,
                     token_hash,
@@ -128,6 +142,8 @@ def register_routes(app: FastAPI, config: Settings) -> None:
         except Exception:
             raise HTTPException(status_code=503, detail="Database unavailable.")
         return {"status": "ok", "database": "ok"}
+
+    register_auth_routes(app, config)
 
     @app.get("/api/session")
     async def get_session(
@@ -617,7 +633,7 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                                                 """,
                                                 assistant_message_id,
                                                 new_turn_id,
-                                                serving_target.id if serving_target else "Luma Demo",
+                                                serving_target.id if serving_target else "GPT Demo",
                                             )
                                         else:
                                             await connection.execute(
@@ -656,7 +672,7 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                                                 assistant_message_id,
                                                 conversation_id,
                                                 new_turn_id,
-                                                serving_target.id if serving_target else "Luma Demo",
+                                                serving_target.id if serving_target else "GPT Demo",
                                             )
                                             prior_user_count = await connection.fetchval(
                                                 """

@@ -115,7 +115,7 @@ def test_session_cookie_conversation_crud_search_and_owner_isolation(settings: S
     with TestClient(owner_app) as owner, TestClient(other_app) as other:
         session = owner.get("/api/session")
         assert session.status_code == 200
-        assert session.json() == {"mode": "demo", "model": "Luma Demo", "models": ["Luma Demo"]}
+        assert session.json() == {"mode": "demo", "model": "GPT Demo", "models": ["GPT Demo"]}
         cookie = session.headers["set-cookie"]
         assert "HttpOnly" in cookie
         assert "SameSite=lax" in cookie
@@ -217,7 +217,7 @@ def test_turn_sse_persistence_idempotency_and_regeneration(client: TestClient, s
     assert "Ada Lovelace" in messages[1]["content"]
     assert all(message["createdAt"].endswith("Z") for message in messages)
     assert messages[1]["status"] == "completed"
-    assert messages[1]["model"] == "Luma Demo"
+    assert messages[1]["model"] == "GPT Demo"
     assert client.get("/api/conversations", params={"q": "Ada Lovelace"}).json()[
         "conversations"
     ][0]["id"] == conversation_id
@@ -246,7 +246,7 @@ def test_turn_sse_persistence_idempotency_and_regeneration(client: TestClient, s
         client,
         conversation_id,
         regenerate=True,
-        model="Luma Demo",
+        model="GPT Demo",
     )
     assert regenerated_events[0]["messageId"] == messages[1]["id"]
     assert regenerated_events[-1]["type"] == "completed"
@@ -455,7 +455,7 @@ def test_closing_stream_after_accept_cancels_generation():
             message_id="message",
             session_id="session",
             ip_key="ip",
-            requested_model="Luma Demo",
+            requested_model="GPT Demo",
             target=None,
             history=[],
             provider=SlowDemoProvider(),
@@ -517,7 +517,7 @@ def test_session_rate_limit_has_retry_contract(settings: Settings):
         assert response.status_code == 429
         assert response.headers["retry-after"] == "60"
         assert response.json()["scope"] == "global"
-        assert response.json()["model"] == "Luma Demo"
+        assert response.json()["model"] == "GPT Demo"
         assert response.json()["retryAfterSeconds"] == 60
 
 
@@ -653,8 +653,8 @@ def test_profile_projects_conversation_organization_and_export(settings: Setting
         assert profile.json() == {"displayName": "", "nickname": "", "customInstructions": ""}
         assert owner.get("/api/session").json() == {
             "mode": "demo",
-            "model": "Luma Demo",
-            "models": ["Luma Demo"],
+            "model": "GPT Demo",
+            "models": ["GPT Demo"],
         }
 
         saved = owner.patch(
@@ -1102,7 +1102,7 @@ def test_live_provider_keeps_saved_preferences_in_user_role(settings: Settings):
     assert messages[2] == {"role": "user", "content": "Prompt"}
 
 
-def test_migration_002_upgrades_existing_rows_and_reruns_safely(settings: Settings):
+def test_migration_002_and_003_upgrade_existing_rows_and_rerun_safely(settings: Settings):
     async def run() -> None:
         schema = f"migration_upgrade_{uuid4().hex}"
         connection = await asyncpg.connect(settings.database_url)
@@ -1162,7 +1162,7 @@ def test_migration_002_upgrades_existing_rows_and_reruns_safely(settings: Settin
             assert row["project_id"] is None
             assert row["temporary"] is False
             assert row["display_name"] == row["nickname"] == row["custom_instructions"] == ""
-            assert versions == 2
+            assert versions == 3
         finally:
             await pool.close()
             cleanup = await asyncpg.connect(settings.database_url)

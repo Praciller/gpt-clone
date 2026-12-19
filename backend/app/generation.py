@@ -124,7 +124,7 @@ def failed_event(error: ApiError) -> dict[str, Any]:
 
 
 def _fallback_failure(active: ActiveTurn) -> dict[str, Any]:
-    model = active.target.id if active.target else "Luma Demo"
+    model = active.target.id if active.target else "GPT Demo"
     return {
         "type": "failed",
         "detail": "The response could not be completed. Try again shortly.",
@@ -146,7 +146,7 @@ async def run_generation(app: FastAPI, active: ActiveTurn) -> None:
         if target is None:
             async for delta in active.provider.stream(active.history):
                 content += delta
-                await active.queue.put({"type": "delta", "text": delta, "model": "Luma Demo"})
+                await active.queue.put({"type": "delta", "text": delta, "model": "GPT Demo"})
                 if len(content) % 96 < len(delta):
                     await persist_message(app, active, content, "streaming")
         else:
@@ -166,20 +166,20 @@ async def run_generation(app: FastAPI, active: ActiveTurn) -> None:
             if active.stop_reason is None:
                 active.stop_reason = "interrupted"
             raise asyncio.CancelledError
-        terminal_event = {"type": "completed", "model": target.id if target else "Luma Demo"}
+        terminal_event = {"type": "completed", "model": target.id if target else "GPT Demo"}
     except asyncio.CancelledError:
         final_status = active.stop_reason or "interrupted"
         if final_status not in {"stopped", "interrupted"}:
             final_status = "interrupted"
         terminal_event = (
-            {"type": "stopped", "model": target.id if target else "Luma Demo"}
+            {"type": "stopped", "model": target.id if target else "GPT Demo"}
             if final_status == "stopped"
             else {
                 "type": "failed",
                 "detail": "The response was interrupted. You can try again.",
                 "scope": "model",
                 "retryAfterSeconds": 0,
-                "model": target.id if target else "Luma Demo",
+                "model": target.id if target else "GPT Demo",
             }
         )
         await persist_message(app, active, content, final_status)
@@ -187,7 +187,7 @@ async def run_generation(app: FastAPI, active: ActiveTurn) -> None:
         terminal_event = failed_event(error)
         await persist_message(app, active, content, "failed")
     except ProviderError as provider_error:
-        target_name = target.id if target else "Luma Demo"
+        target_name = target.id if target else "GPT Demo"
         terminal_event = failed_event(
             ApiError(
                 503,
@@ -200,7 +200,7 @@ async def run_generation(app: FastAPI, active: ActiveTurn) -> None:
         await persist_message(app, active, content, "failed")
     except Exception:
         logger.error("Generation failed for message %s", active.message_id)
-        target_name = target.id if target else "Luma Demo"
+        target_name = target.id if target else "GPT Demo"
         terminal_event = failed_event(
             ApiError(
                 503,
@@ -227,7 +227,7 @@ async def run_generation(app: FastAPI, active: ActiveTurn) -> None:
 def turn_stream(request: Request, active: ActiveTurn) -> AsyncIterator[str]:
     async def generate() -> AsyncIterator[str]:
         terminal = False
-        accepted_model = active.target.id if active.target else "Luma Demo"
+        accepted_model = active.target.id if active.target else "GPT Demo"
         accepted = {"type": "accepted", "messageId": active.message_id, "model": accepted_model}
         try:
             yield f"data: {json.dumps(accepted, ensure_ascii=False)}\n\n"

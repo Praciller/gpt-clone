@@ -1,6 +1,17 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, UUID4, field_validator, model_validator
+from typing import Literal
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictStr,
+    UUID4,
+    field_validator,
+    model_validator,
+)
 
 
 def _trimmed_text(value: object, field: str, maximum: int) -> str:
@@ -145,3 +156,63 @@ class TurnBody(BaseModel):
 
 class StopBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class AuthCredentialsBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: StrictStr = Field(min_length=3, max_length=320)
+    password: StrictStr = Field(min_length=12, max_length=128)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def email_is_bounded_text(cls, value: object) -> str:
+        if not isinstance(value, str) or "\x00" in value:
+            raise ValueError("email is invalid")
+        return value
+
+
+class GoogleCredentialBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    credential: StrictStr = Field(min_length=20, max_length=8192)
+
+
+class AuthLogoutBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class PreferencesPatchBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    theme: Literal["dark", "light", "system"] | None = None
+    model: str | None = Field(default=None, max_length=120)
+    voice_input_enabled: StrictBool | None = Field(default=None, alias="voiceInputEnabled")
+    read_aloud_enabled: StrictBool | None = Field(default=None, alias="readAloudEnabled")
+    voice_name: str | None = Field(default=None, alias="voiceName", max_length=120)
+    voice_rate: float | None = Field(default=None, alias="voiceRate", ge=0.75, le=1.25)
+
+    @field_validator("model", "voice_name", mode="before")
+    @classmethod
+    def preference_text_is_bounded(cls, value: object, info) -> str | None:
+        if value is None:
+            return None
+        maximum = 120
+        return _trimmed_text(value, info.field_name, maximum)
+
+    @field_validator("voice_rate", mode="before")
+    @classmethod
+    def voice_rate_is_numeric(cls, value: object) -> float | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("voiceRate must be a number")
+        return float(value)
+
+    @model_validator(mode="after")
+    def validate_partial_update(self) -> "PreferencesPatchBody":
+        if not self.model_fields_set:
+            raise ValueError("at least one field is required")
+        if any(getattr(self, field) is None for field in self.model_fields_set):
+            raise ValueError("preference fields cannot be null")
+        return self

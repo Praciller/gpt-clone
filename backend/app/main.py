@@ -49,6 +49,7 @@ def create_app(
             app.state.settings = config
             app.state.provider = provider_factory(config)
             app.state.active_turns = {}
+            app.state.argon2_semaphore = asyncio.Semaphore(2)
             app.state.model_semaphores = {
                 target.id: asyncio.Semaphore(
                     config.local_max_active_per_model if target.provider == "local" else 4
@@ -89,7 +90,7 @@ def create_app(
                 await provider.close()
             await pool.close()
 
-    app = FastAPI(title="Luma Chat API", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="GPT Chat API", version="0.1.0", lifespan=lifespan)
     app.state.settings = config
 
     @app.middleware("http")

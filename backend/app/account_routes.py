@@ -121,11 +121,17 @@ def register_account_routes(
     ) -> Response:
         async with request.app.state.pool.acquire() as connection:
             async with connection.transaction():
-                locked_session = await connection.fetchval(
-                    "SELECT id FROM sessions WHERE id = $1 FOR UPDATE", session_id
+                locked_session = await connection.fetchrow(
+                    "SELECT id, account_id FROM sessions WHERE id = $1 FOR UPDATE",
+                    session_id,
                 )
                 if locked_session is None:
                     raise HTTPException(status_code=404, detail="Session not found.")
+                if locked_session["account_id"] is not None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Account workspaces cannot be deleted from this endpoint.",
+                    )
                 active_message = await connection.fetchval(
                     """
                     SELECT m.id

@@ -64,6 +64,7 @@ services:
       CHAT_MODE: ${CHAT_MODE:-demo}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
     depends_on:
       db:
         condition: service_healthy

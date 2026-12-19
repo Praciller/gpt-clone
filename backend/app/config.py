@@ -55,6 +55,10 @@ class Settings:
     cookie_name: str
     cookie_secure: bool
     cookie_max_age_seconds: int
+    auth_cookie_name: str
+    auth_cookie_max_age_seconds: int
+    google_nonce_cookie_name: str
+    google_client_id: str | None
     app_origin: str | None
     trust_proxy_headers: bool
     pool_min_size: int
@@ -201,6 +205,14 @@ class Settings:
             cookie_max_age_seconds=_env_int(
                 "SESSION_MAX_AGE_SECONDS", 2_592_000, minimum=60, maximum=31_536_000
             ),
+            auth_cookie_name=os.getenv("AUTH_COOKIE_NAME", "luma_auth").strip() or "luma_auth",
+            auth_cookie_max_age_seconds=_env_int(
+                "AUTH_COOKIE_MAX_AGE_SECONDS", 2_592_000, minimum=60, maximum=31_536_000
+            ),
+            google_nonce_cookie_name=os.getenv(
+                "GOOGLE_NONCE_COOKIE_NAME", "luma_google_nonce"
+            ).strip() or "luma_google_nonce",
+            google_client_id=os.getenv("GOOGLE_CLIENT_ID", "").strip() or None,
             app_origin=os.getenv("APP_ORIGIN") or None,
             trust_proxy_headers=_env_bool("TRUST_PROXY_HEADERS", False),
             pool_min_size=_env_int("DB_POOL_MIN_SIZE", 1, minimum=1, maximum=20),
@@ -249,7 +261,7 @@ class Settings:
     @property
     def model_ids(self) -> list[str]:
         if self.chat_mode == "demo":
-            return ["Luma Demo"]
+            return ["GPT Demo"]
         return [target.id for target in self.targets]
 
     @property

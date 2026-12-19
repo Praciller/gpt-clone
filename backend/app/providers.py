@@ -10,7 +10,7 @@ from app.config import ModelTarget, Settings
 from app.demo import DemoProvider
 
 SYSTEM_INSTRUCTIONS = (
-    "You are Luma, a helpful assistant. Answer clearly and directly in the user's language. "
+    "You are GPT, a helpful assistant. Answer clearly and directly in the user's language. "
     "Use Markdown when it helps. Return only the final answer; do not reveal private reasoning."
 )
 

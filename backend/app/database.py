@@ -54,7 +54,20 @@ async def purge_expired_data(connection: asyncpg.Connection) -> None:
     await connection.execute(
         "DELETE FROM conversations WHERE temporary = TRUE AND temporary_expires_at <= NOW()"
     )
-    await connection.execute("DELETE FROM sessions WHERE expires_at < NOW()")
+    await connection.execute(
+        "DELETE FROM sessions WHERE account_id IS NULL AND expires_at < NOW()"
+    )
+    await connection.execute("DELETE FROM google_nonces WHERE expires_at <= NOW()")
+    await connection.execute(
+        "DELETE FROM auth_attempts WHERE window_started_at < NOW() - INTERVAL '1 day'"
+    )
+    await connection.execute(
+        """
+        DELETE FROM account_auth_credentials
+        WHERE expires_at <= NOW()
+           OR revoked_at < NOW() - INTERVAL '30 days'
+        """
+    )
     await connection.execute(
         "DELETE FROM daily_live_usage WHERE usage_day < (NOW() AT TIME ZONE 'UTC')::date - 7"
     )

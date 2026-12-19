@@ -4,7 +4,7 @@
 	header {
 		Strict-Transport-Security "max-age=300"
 		X-Content-Type-Options nosniff
-		Referrer-Policy same-origin
+		Referrer-Policy strict-origin-when-cross-origin
 		X-Frame-Options DENY
 	}
 

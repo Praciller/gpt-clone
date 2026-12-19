@@ -1,52 +1,59 @@
-# Luma
+# GPT
 
-[![CI](https://github.com/Praciller/luma-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/Praciller/luma-chat/actions/workflows/ci.yml)
+[![CI](https://github.com/Praciller/luma-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/Praciller/luma-chat/actions/workflows/ci.yml) · [Source repository](https://github.com/Praciller/luma-chat)
 
-Luma is a small, bilingual chat app with streamed replies, saved conversations, projects, temporary chats, profile personalization, and privacy controls. The local default is a deterministic demo service. The public demo uses private CPU model servers and does not need a paid provider key.
+GPT is an independent, bilingual chat application with streamed replies, saved conversations, projects, temporary chats, profile personalization, and privacy controls. It is not affiliated with or endorsed by OpenAI. The local default is a deterministic demo service; the public demo uses private CPU Qwen models and needs no paid model-provider key.
 
-**Try the public demo:** [luma.dreamlogsdata.com](https://luma.dreamlogsdata.com). Its live CPU models can take longer than the local demo to answer.
+**Try the public demo:** [luma.dreamlogsdata.com](https://luma.dreamlogsdata.com). CPU inference can take longer than the local demo to answer.
 
-![Luma on desktop](docs/screenshots/luma-desktop.png)
+![GPT chat on desktop](docs/screenshots/luma-desktop.png)
 
-Screenshots: [Chat](docs/screenshots/luma-chat.png) · [Mobile](docs/screenshots/luma-mobile.png) · [Profile menu](docs/screenshots/luma-profile.png) · [Account](docs/screenshots/luma-settings-account.png) · [Personalization](docs/screenshots/luma-settings-personalization.png). Settings examples use synthetic profile data.
+[Chat](docs/screenshots/luma-chat.png) · [Mobile](docs/screenshots/luma-mobile.png) · [Email sign-in](docs/screenshots/gpt-sign-in.png) · [Profile menu](docs/screenshots/luma-profile.png) · [Account](docs/screenshots/luma-settings-account.png) · [Personalization](docs/screenshots/luma-settings-personalization.png)
 
-## Try the live demo in two minutes
+Product details: [About GPT Dream Chat](frontend/public/about.html) · [Privacy and data controls](frontend/public/privacy.html).
 
-1. Open the [public demo](https://luma.dreamlogsdata.com) and start a chat. Try a short English prompt: “Give me three low-cost ideas for a rainy afternoon.”
+## Try it in two minutes
+
+1. Open the [public demo](https://luma.dreamlogsdata.com), start a chat, and try: “Give me three low-cost ideas for a rainy afternoon.”
 2. Try a bilingual prompt: “Plan one relaxed day in Bangkok with food and transit tips. / ช่วยวางแผนเที่ยวกรุงเทพฯ แบบสบาย ๆ หนึ่งวัน พร้อมร้านอาหารและการเดินทางด้วย”
 3. Use a chat’s menu to pin or archive it. Create a project from the sidebar and start a chat in that project.
-4. Open your profile menu to visit Account, Personalization, Appearance, Voice, and Usage. Set a nickname or custom instructions, then use the Temporary button in the page’s upper-right corner. The chat never appears in history or search and expires after 24 hours.
+4. Open the profile menu and visit Account, Personalization, Appearance, Voice, and Usage. Set a nickname or custom instructions. The Temporary button is in the page’s upper-right corner; temporary chats never appear in history or search and expire after 24 hours.
 
-The live demo runs CPU inference, so a complete response may take close to a minute. The composer lets you switch between the available models. Requests are subject to the limits below.
+Create an account with a unique email/password to keep account chats and settings available across devices. Passwords must be 12–128 characters. Google sign-in appears when the deployment has a Google Identity Services client ID configured. Email ownership is not verified; no verification or password-reset email is sent, and self-service password reset is unavailable. Google and email accounts are not automatically linked. Signing in does not merge guest data; signing out returns this device to its existing guest session.
 
-## What Luma includes
+## Features
 
 - **Chat and history:** streamed English or Thai responses, searchable and renameable conversations, pinning, archiving, and project folders.
+- **Accounts:** Google or email/password sign-in, with account conversations and preferences available across devices.
 - **Temporary chats:** absent from history, search, and exports, with a 24-hour expiry.
-- **Personalization:** an editable display name, nickname, and up to 300 characters of custom instructions.
+- **Personalization:** editable display name, nickname, and up to 300 characters of custom instructions.
 - **Voice tools:** browser speech recognition for dictation and browser speech synthesis for reading responses aloud.
-- **Data controls:** export session data as JSON, restore or delete archived chats, and permanently erase the guest session after confirmation.
+- **Data controls:** export account or guest session data as JSON, restore or delete archived chats, and erase a guest session after confirmation.
 - **Usage:** per-model request and reserved-token usage for the current live session; demo mode has no metered usage.
 
 ## Run the local demo
 
-Requirements: Docker with Compose v2. The default `demo` mode is deterministic and does not call a model provider. No API key is needed.
+Requirements: Docker with Compose v2. Demo mode is deterministic and does not call a model provider. No model API key is needed.
 
 ```sh
 docker compose up --build -d --wait
 ```
 
-Open [http://127.0.0.1:8080](http://127.0.0.1:8080). Check container status with `docker compose ps`; the health endpoint is [http://127.0.0.1:8080/health](http://127.0.0.1:8080/health). The browser port is loopback-bound. The API and PostgreSQL ports are private to Compose.
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080). Check container status with `docker compose ps`; the health endpoint is [http://127.0.0.1:8080/health](http://127.0.0.1:8080/health). The browser port is loopback-bound. API and PostgreSQL ports are private to Compose.
+
+To enable Google sign-in locally, create a Google OAuth web client and set `GOOGLE_CLIENT_ID` in an untracked `.env` file. Add the exact browser origin `http://127.0.0.1:8080` to its authorized JavaScript origins. For public use, add `https://luma.dreamlogsdata.com` as a separate authorized origin and configure the same client ID on the server. Email/password sign-in does not require Google configuration. Never put OAuth client secrets, database credentials, or model-provider credentials in browser code.
 
 To stop the local stack, run `docker compose down`. Conversation data remains in the `postgres_data` volume. `docker compose down --volumes` permanently removes local database data.
 
 ## Privacy and data limits
 
-Luma uses an anonymous guest session, not an account with sign-in or recovery. The API stores a hash of the random session cookie. A session expires after 30 days without activity; activity extends that deadline. The PostgreSQL volume stores saved profile fields, projects, and conversation text. Keep prompts synthetic on a public instance and protect database backups.
+Guests use an anonymous, same-origin HttpOnly session cookie. Guest chats, profile fields, projects, and messages belong to that browser session; a session expires after 30 days without activity, and activity extends its deadline. Signing in creates a separate account workspace. It does not move, copy, or merge guest data. Signing out clears account sign-in on this device and returns to the prior guest session. Use synthetic prompts on a public instance and protect database backups.
 
-Temporary chats are stored by the API while active. They never appear in regular history or search and are excluded from exports. They expire 24 hours after creation. Startup and hourly cleanup physically delete expired temporary rows, so physical removal can happen after the expiry time. Leaving Temporary mode clears the conversation from the current view but does not bypass server-side expiry.
+Account chats and profile preferences are stored by the service and follow the signed-in account across devices. Email/password sign-in does not verify email ownership and has no password reset flow. Choose a unique password that you do not use elsewhere. A Google account and an email/password account with the same email are separate identities; accounts are not automatically linked. Account deletion is handled by the service operator through the support email shown on the Google sign-in consent screen; individual chats can be deleted in the app. Protected database backups may retain deleted data until backup files are removed.
 
-Voice dictation uses the browser’s speech-recognition service. Depending on the browser, audio may be processed by a service configured by the browser. Luma receives recognized text only after you send the message. Read-aloud uses browser speech synthesis; available voices and audio processing depend on the browser and device, and may use remote voices.
+Temporary chats are stored by the API while active. They never appear in history or search and are excluded from exports. They expire 24 hours after creation. Startup and hourly cleanup physically delete expired temporary rows, so physical removal can happen after expiry. Leaving Temporary mode does not bypass server-side expiry.
+
+Voice dictation uses the browser’s speech-recognition service. Depending on the browser, audio may be processed by a service configured by the browser. GPT receives recognized text only after you send the message. Read-aloud uses browser speech synthesis; available voices and audio processing depend on the browser and device, and may use remote voices.
 
 Custom instructions are added to saved, non-temporary chats when live models are used. Demo replies and Temporary chats do not include them. Instructions count against the live context limit, so a long instruction and prompt can be rejected together with HTTP 413. Display names are limited to 48 characters, nicknames to 32, and custom instructions to 300.
 
@@ -58,14 +65,18 @@ The JSON export streams profile, projects, saved conversation metadata, and mess
 flowchart LR
   B[Browser · React SPA] -->|same origin| N[Nginx · static files + API proxy]
   N -->|SSE without buffering| A[FastAPI modular monolith]
-  A --> P[(PostgreSQL · sessions and chat data)]
-  A -. live mode .-> L[Private CPU llama.cpp model servers]
+  A --> P[(PostgreSQL · accounts, sessions, and chat data)]
+  A -. live mode .-> L[Private CPU Qwen llama.cpp servers]
   C[Caddy · HTTPS for public serving] --> N
 ```
 
-The browser and API share one origin and an HttpOnly session cookie. Nginx serves the SPA and proxies `/api/` without buffering streamed events. FastAPI owns session, conversation, profile, project, quota, and persistence rules. PostgreSQL is the source of truth. The app uses one API process and one database volume to keep a single low-cost VM simple to operate.
+The browser and API share one origin. HttpOnly cookies identify the guest session and signed-in account; the API stores credential token hashes. Nginx serves the SPA and proxies `/api/` without buffering streamed events. FastAPI owns authentication, session, conversation, profile, project, preference, quota, and persistence rules. PostgreSQL is the source of truth. The app uses one API process and one database volume to keep a single low-cost VM simple to operate.
 
-Architecture decisions: [ADR 0001 — PostgreSQL and a modular monolith](docs/adr/0001-postgres-modular-monolith.md) · [ADR 0002 — Session profile, projects, and chat organization](docs/adr/0002-profile-projects-and-chat-organization.md).
+### Architecture decisions
+
+- [ADR 0001 — PostgreSQL and a modular monolith](docs/adr/0001-postgres-modular-monolith.md)
+- [ADR 0002 — Session profile, projects, and chat organization](docs/adr/0002-profile-projects-and-chat-organization.md)
+- [ADR 0003 — Account authentication, device sessions and cross-device preferences](docs/adr/0003-account-authentication-and-preferences.md)
 
 ## Public CPU inference and request limits
 
@@ -83,9 +94,9 @@ Staging is available at `https://localhost:18443`; its local certificate is not 
 
 ## Migrations and rollback
 
-Migration 002 adds bounded profile fields and conversation organization state while preserving existing titles and messages. New temporary chats expire after 24 hours; the hourly cleanup and startup cleanup remove expired rows.
+Migration 002 adds bounded profile fields and conversation organization state while preserving existing titles and messages. New temporary chats expire after 24 hours; hourly and startup cleanup remove expired rows. Migration 003 adds account credentials and account preferences. Take a private PostgreSQL backup and restore-test it before rollback or migration changes.
 
-Before serving an API version older than migration 002, remove temporary rows or keep that old version out of service. The old API does not filter temporary rows from conversation list and search, so it could expose temporary chats. Rolling back the schema also removes profile and project data. Take and restore-test a private PostgreSQL backup before any rollback that drops migrated data. See the [migration and rollback notes in ADR 0002](docs/adr/0002-profile-projects-and-chat-organization.md#migration-and-rollback).
+Before serving an API version older than migration 002, remove temporary rows or keep that old version out of service. The old API does not filter temporary rows from conversation list and search, so it could expose temporary chats. Rolling back the schema can remove profile, project, and account data. See the [migration and rollback notes in ADR 0002](docs/adr/0002-profile-projects-and-chat-organization.md#migration-and-rollback).
 
 ## Verify changes
 
@@ -109,7 +120,7 @@ $env:UPDATE_SCREENSHOTS = '1'
 npm --prefix tests test -- --grep settings
 ```
 
-The files are written to `docs/screenshots/luma-settings-*.png`. Check the current workflow for actual pass or failure results; this README does not retain historical test counts.
+The files are written to `docs/screenshots/luma-settings-*.png`. Test counts are intentionally not duplicated here; check the current workflow for its actual result.
 
 ## Operations
 

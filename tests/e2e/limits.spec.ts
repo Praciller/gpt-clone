@@ -222,14 +222,18 @@ test('desktop and mobile home screens remain usable at both viewport sizes', asy
   expect(desktopSidebar?.width).toBe(280)
 
   const screenshotDirectory = resolve(process.cwd(), '../docs/screenshots')
-  await mkdir(screenshotDirectory, { recursive: true })
-  await page.screenshot({ path: resolve(screenshotDirectory, 'luma-desktop.png'), fullPage: true })
+  if (process.env.UPDATE_SCREENSHOTS === '1') {
+    await mkdir(screenshotDirectory, { recursive: true })
+    await page.screenshot({ path: resolve(screenshotDirectory, 'luma-desktop.png'), fullPage: true })
+  }
 
   await page.setViewportSize({ width: 390, height: 844 })
   await page.waitForTimeout(280)
   await expect(page.getByRole('heading', { name: 'What’s on your mind today?' })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
-  await page.screenshot({ path: resolve(screenshotDirectory, 'luma-mobile.png'), fullPage: true })
+  if (process.env.UPDATE_SCREENSHOTS === '1') {
+    await page.screenshot({ path: resolve(screenshotDirectory, 'luma-mobile.png'), fullPage: true })
+  }
   await page.getByRole('button', { name: 'Open conversations' }).click()
   await expect(page.getByTestId('new-chat')).toBeVisible()
 })

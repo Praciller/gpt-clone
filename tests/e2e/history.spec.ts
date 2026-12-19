@@ -25,9 +25,11 @@ test('mobile chat supports Markdown copy, replay, reload, history search, rename
     await expect(answer.getByTestId('message-model')).toBeVisible()
     await expect(page.getByRole('button', { name: 'Copy response' })).toBeVisible()
 
-    const screenshotDirectory = resolve(process.cwd(), '../docs/screenshots')
-    await mkdir(screenshotDirectory, { recursive: true })
-    await page.screenshot({ path: resolve(screenshotDirectory, 'luma-conversation-mobile.png'), fullPage: true })
+    if (process.env.UPDATE_SCREENSHOTS === '1') {
+      const screenshotDirectory = resolve(process.cwd(), '../docs/screenshots')
+      await mkdir(screenshotDirectory, { recursive: true })
+      await page.screenshot({ path: resolve(screenshotDirectory, 'luma-conversation-mobile.png'), fullPage: true })
+    }
 
     await page.getByRole('button', { name: 'Copy response' }).click()
     const copied = await page.evaluate(() => navigator.clipboard.readText())

@@ -94,10 +94,13 @@ test('account history and settings follow sign-in across isolated contexts witho
     await expect(pageA.getByTestId('settings-theme-light')).toHaveAttribute('aria-checked', 'true')
     await pageA.getByTestId('settings-nav-voice').click()
     await pageA.getByTestId('settings-voice-input').click()
-    await pageA.getByTestId('settings-voice-read-aloud').click()
+    const readAloud = pageA.getByTestId('settings-voice-read-aloud')
+    await readAloud.click()
+    await expect(readAloud).toHaveAttribute('aria-checked', 'true')
     const rate = pageA.getByTestId('settings-voice-rate')
-    await rate.focus()
+    await expect(rate).toBeEnabled()
     await rate.press('ArrowRight')
+    await expect(rate).toHaveValue('1.05')
     await expect.poll(async () => {
       const response = await pageA.request.get('/api/preferences', { headers: accountHeaders })
       return (await response.json()).voiceRate

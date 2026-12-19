@@ -719,7 +719,7 @@ export default function App() {
               model: event.model || message.model,
             }))
           }
-        })
+        }, controller.signal)
         if (!terminal && !controller.signal.aborted) {
           if (streamState) streamState.terminal = true
           if (!regenerate) {

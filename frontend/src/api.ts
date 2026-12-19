@@ -133,6 +133,7 @@ export const api = {
 export async function readEventStream(
   response: Response,
   onEvent: (event: TurnEvent) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   if (!response.body) throw new Error('The response stream was empty. Please try again.')
 
@@ -141,6 +142,16 @@ export async function readEventStream(
   let buffer = ''
   let dataLines: string[] = []
   let terminalEventReceived = false
+  let aborted = signal?.aborted ?? false
+  const cancelReader = () => {
+    aborted = true
+    void reader.cancel().catch(() => {})
+  }
+
+  if (signal) {
+    if (aborted) cancelReader()
+    else signal.addEventListener('abort', cancelReader, { once: true })
+  }
 
   const dispatch = () => {
     if (dataLines.length === 0) return
@@ -160,22 +171,32 @@ export async function readEventStream(
     if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart())
   }
 
-  while (true) {
-    const { value, done } = await reader.read()
-    buffer += decoder.decode(value, { stream: !done })
-    let newline = buffer.indexOf('\n')
-    while (newline !== -1) {
-      consumeLine(buffer.slice(0, newline).replace(/\r$/, ''))
-      buffer = buffer.slice(newline + 1)
-      if (terminalEventReceived) {
-        await reader.cancel().catch(() => {})
-        return
+  try {
+    while (true) {
+      if (aborted) return
+      const { value, done } = await reader.read()
+      if (aborted) return
+      buffer += decoder.decode(value, { stream: !done })
+      let newline = buffer.indexOf('\n')
+      while (newline !== -1) {
+        consumeLine(buffer.slice(0, newline).replace(/\r$/, ''))
+        buffer = buffer.slice(newline + 1)
+        if (terminalEventReceived) {
+          await reader.cancel().catch(() => {})
+          return
+        }
+        newline = buffer.indexOf('\n')
       }
-      newline = buffer.indexOf('\n')
+      if (done) break
     }
-    if (done) break
-  }
 
-  if (buffer) consumeLine(buffer.replace(/\r$/, ''))
-  dispatch()
+    if (!aborted) {
+      if (buffer) consumeLine(buffer.replace(/\r$/, ''))
+      if (!aborted) dispatch()
+    }
+  } finally {
+    signal?.removeEventListener('abort', cancelReader)
+    if (aborted) await reader.cancel().catch(() => {})
+    try { reader.releaseLock() } catch { /* The stream may already be closed. */ }
+  }
 }

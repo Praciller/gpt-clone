@@ -74,6 +74,7 @@ export function Composer({
   onToggleVoice,
   listening,
   voiceAvailable,
+  voiceInputEnabled,
   onSpeakLatest,
   canSpeakLatest,
   readAloudEnabled,
@@ -102,6 +103,7 @@ export function Composer({
   onToggleVoice: () => void
   listening: boolean
   voiceAvailable: boolean
+  voiceInputEnabled: boolean
   onSpeakLatest: () => void
   canSpeakLatest: boolean
   readAloudEnabled: boolean
@@ -148,7 +150,7 @@ export function Composer({
           <div className="voice-panel-heading"><span>Voice tools</span><button className="icon-button" type="button" aria-label="Close voice tools" onClick={onToggleVoicePanel}><Icon name="close" size={15} /></button></div>
           <p className="voice-privacy-note">Your browser may process audio with its speech service. Luma receives the transcript only after you send it.</p>
           <button className="voice-action" type="button" onClick={onToggleVoice} disabled={!voiceAvailable}><Icon name={listening ? 'stop' : 'mic'} size={16} />{listening ? 'Stop dictation' : 'Dictate a message'}</button>
-          {!voiceAvailable && <p>Your browser does not support speech recognition. You can still use read aloud or open voice settings.</p>}
+          {!voiceAvailable && <p>{voiceInputEnabled ? 'Your browser does not support speech recognition. You can still use read aloud or open voice settings.' : 'Voice input is off. Turn it on in Voice settings to dictate.'}</p>}
           <button className="voice-action" type="button" onClick={onSpeakLatest} disabled={!readAloudEnabled || !canSpeakLatest}><Icon name="volume" size={16} />Read latest response aloud</button>
           {!readAloudEnabled && <p>Read aloud is off. Turn it on in Voice settings.</p>}
           <button className="voice-settings-link" type="button" onClick={onOpenVoiceSettings}>Voice settings</button>

@@ -333,12 +333,12 @@ export default function App() {
   const readAloudEnabled = localStorage.getItem('luma-voice-read-aloud') === 'true'
   const canSpeakLatest = typeof window !== 'undefined' && 'speechSynthesis' in window && messages.some((message) => message.role === 'assistant' && message.content.trim())
 
-  const voiceAvailable = typeof window !== 'undefined' && Boolean(
-    localStorage.getItem('luma-voice-input-enabled') !== 'false' && (
-      (window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).SpeechRecognition
-      || (window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).webkitSpeechRecognition
-    ),
+  const voiceInputEnabled = localStorage.getItem('luma-voice-input-enabled') !== 'false'
+  const voiceRecognitionSupported = typeof window !== 'undefined' && Boolean(
+    (window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).SpeechRecognition
+    || (window as Window & { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown }).webkitSpeechRecognition,
   )
+  const voiceAvailable = voiceInputEnabled && voiceRecognitionSupported
 
   const notify = useCallback((message: string) => {
     setToast(message)
@@ -1439,6 +1439,7 @@ export default function App() {
                 canSend={Boolean(draft.trim())}
                 listening={isListening}
                 voiceAvailable={voiceAvailable}
+                voiceInputEnabled={voiceInputEnabled}
                 onVoice={toggleVoice}
                 onAttach={attachTextFile}
                 addOpen={openPopover === 'add'}
@@ -1484,6 +1485,7 @@ export default function App() {
                   canSend={Boolean(draft.trim())}
                   listening={isListening}
                   voiceAvailable={voiceAvailable}
+                  voiceInputEnabled={voiceInputEnabled}
                   onVoice={toggleVoice}
                   onAttach={attachTextFile}
                   addOpen={openPopover === 'add'}

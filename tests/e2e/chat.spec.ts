@@ -1,10 +1,12 @@
 import { expect, test } from '@playwright/test'
 import { dirname, resolve } from 'node:path'
 import { mkdir } from 'node:fs/promises'
+import { bootstrapWorkspace } from './workspace'
 
 test('a response streams through the same-origin app and persists after reload', async ({ page }) => {
   test.setTimeout(300_000)
   await page.setViewportSize({ width: 1472, height: 750 })
+  const { headers: workspaceHeaders } = await bootstrapWorkspace(page.request)
   await page.goto('/')
   await expect(page.getByTestId('new-chat')).toBeVisible()
   await expect(page.getByTestId('conversation-list')).toBeVisible()
@@ -24,7 +26,7 @@ test('a response streams through the same-origin app and persists after reload',
 
   const conversationId = new URL(page.url()).pathname.split('/').at(-1)
   expect(conversationId).toBeTruthy()
-  const savedResponse = await page.request.get(`/api/conversations/${encodeURIComponent(conversationId!)}`)
+  const savedResponse = await page.request.get(`/api/conversations/${encodeURIComponent(conversationId!)}`, { headers: workspaceHeaders })
   expect(savedResponse.ok()).toBeTruthy()
   const saved = await savedResponse.json()
   const savedUser = saved.messages.at(-2)

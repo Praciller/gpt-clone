@@ -1,8 +1,10 @@
 import { expect, test } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { bootstrapWorkspace } from './workspace'
 
 test('mobile chat supports Markdown copy, replay, reload, history search, rename, and delete', async ({ page }) => {
+  const { headers: workspaceHeaders } = await bootstrapWorkspace(page.request)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
 
@@ -64,14 +66,14 @@ test('mobile chat supports Markdown copy, replay, reload, history search, rename
     await expect(page).toHaveURL(/\/$/)
   } finally {
     if (conversationId) {
-      await page.evaluate(async (id) => {
+      await page.evaluate(async ({ id, headers }) => {
         try {
-          const response = await fetch(`/api/conversations/${encodeURIComponent(id)}`)
-          if (response.ok) await fetch(`/api/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' })
+          const response = await fetch(`/api/conversations/${encodeURIComponent(id)}`, { headers })
+          if (response.ok) await fetch(`/api/conversations/${encodeURIComponent(id)}`, { method: 'DELETE', headers })
         } catch {
           // The UI flow may already have deleted this test conversation.
         }
-      }, conversationId)
+      }, { id: conversationId, headers: workspaceHeaders })
     }
   }
 })

@@ -1,9 +1,9 @@
 import { expect, test } from '@playwright/test'
+import { bootstrapWorkspace } from './workspace'
 
 test('demo projects scope new chats and archive them without losing the transcript', async ({ page }) => {
-  const sessionResponse = await page.request.get('/api/session')
-  expect(sessionResponse.ok()).toBeTruthy()
-  expect((await sessionResponse.json()).mode).toBe('demo')
+  const { headers: workspaceHeaders, session } = await bootstrapWorkspace(page.request)
+  expect(session.mode).toBe('demo')
 
   let projectId: string | undefined
   let conversationId: string | undefined
@@ -15,7 +15,7 @@ test('demo projects scope new chats and archive them without losing the transcri
     await page.getByTestId('project-name').fill('Demo project flow')
     await page.getByRole('dialog').getByRole('button', { name: 'Create project' }).click()
 
-    const projectResponse = await page.request.get('/api/projects')
+    const projectResponse = await page.request.get('/api/projects', { headers: workspaceHeaders })
     const projects = (await projectResponse.json()).projects as Array<{ id: string; name: string }>
     projectId = projects.find((project) => project.name === 'Demo project flow')?.id
     expect(projectId).toBeTruthy()
@@ -30,7 +30,7 @@ test('demo projects scope new chats and archive them without losing the transcri
     await expect(page.getByTestId('assistant-message').last()).toHaveText(/\S/, { timeout: 15_000 })
     await expect(page.getByTestId('stop-button')).toBeHidden({ timeout: 15_000 })
 
-    const detailResponse = await page.request.get(`/api/conversations/${encodeURIComponent(conversationId)}`)
+    const detailResponse = await page.request.get(`/api/conversations/${encodeURIComponent(conversationId)}`, { headers: workspaceHeaders })
     expect(detailResponse.ok()).toBeTruthy()
     const detail = await detailResponse.json()
     expect(detail).toMatchObject({ id: conversationId, projectId, temporary: false })
@@ -46,20 +46,19 @@ test('demo projects scope new chats and archive them without losing the transcri
     await pinnedRow.getByTestId('archive-conversation').click()
 
     await expect(page).toHaveURL('/')
-    await expect.poll(async () => (await (await page.request.get(`/api/conversations/${encodeURIComponent(conversationId!)}`)).json()).archived).toBe(true)
-    const archivedResponse = await page.request.get('/api/conversations?archived=true')
+    await expect.poll(async () => (await (await page.request.get(`/api/conversations/${encodeURIComponent(conversationId!)}`, { headers: workspaceHeaders })).json()).archived).toBe(true)
+    const archivedResponse = await page.request.get('/api/conversations?archived=true', { headers: workspaceHeaders })
     const archived = (await archivedResponse.json()).conversations as Array<{ id: string }>
     expect(archived.some((item) => item.id === conversationId)).toBe(true)
   } finally {
-    if (conversationId) await page.request.delete(`/api/conversations/${encodeURIComponent(conversationId)}`).catch(() => {})
-    if (projectId) await page.request.delete(`/api/projects/${encodeURIComponent(projectId)}`).catch(() => {})
+    if (conversationId) await page.request.delete(`/api/conversations/${encodeURIComponent(conversationId)}`, { headers: workspaceHeaders }).catch(() => {})
+    if (projectId) await page.request.delete(`/api/projects/${encodeURIComponent(projectId)}`, { headers: workspaceHeaders }).catch(() => {})
   }
 })
 
 test('demo temporary chat stays out of saved drafts, history, and the URL', async ({ page }) => {
-  const sessionResponse = await page.request.get('/api/session')
-  expect(sessionResponse.ok()).toBeTruthy()
-  expect((await sessionResponse.json()).mode).toBe('demo')
+  const { headers: workspaceHeaders, session } = await bootstrapWorkspace(page.request)
+  expect(session.mode).toBe('demo')
 
   let temporaryId: string | undefined
   try {
@@ -79,7 +78,7 @@ test('demo temporary chat stays out of saved drafts, history, and the URL', asyn
 
     await expect(page).toHaveURL('/')
     await expect(page.getByTestId('assistant-message').last()).toHaveText(/\S/, { timeout: 15_000 })
-    const listResponse = await page.request.get('/api/conversations')
+    const listResponse = await page.request.get('/api/conversations', { headers: workspaceHeaders })
     const saved = (await listResponse.json()).conversations as Array<{ id: string }>
     expect(saved.some((item) => item.id === temporaryId)).toBe(false)
     const browserState = await page.evaluate(() => ({
@@ -93,7 +92,7 @@ test('demo temporary chat stays out of saved drafts, history, and the URL', asyn
     await expect(page.getByTestId('user-message')).toHaveCount(0)
     await expect(page).toHaveURL('/')
   } finally {
-    if (temporaryId) await page.request.delete(`/api/conversations/${encodeURIComponent(temporaryId)}`).catch(() => {})
+    if (temporaryId) await page.request.delete(`/api/conversations/${encodeURIComponent(temporaryId)}`, { headers: workspaceHeaders }).catch(() => {})
   }
 })
 

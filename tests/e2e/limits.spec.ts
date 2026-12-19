@@ -14,8 +14,10 @@ async function installMockApi(page: Page, options: {
   sseModelLimit?: boolean
   hangAfterTerminal?: boolean
   seedConversations?: boolean
+  googleConfigured?: boolean
+  authUser?: { id: string; email: string; provider: 'email' | 'google' }
 } = {}) {
-  await page.addInitScript(({ limit, delayedStream, createDelayMs, limitDelayMs, stopDelayMs, sessionDelayMs, sseModelLimit, hangAfterTerminal, seedConversations }) => {
+  await page.addInitScript(({ limit, delayedStream, createDelayMs, limitDelayMs, stopDelayMs, sessionDelayMs, sseModelLimit, hangAfterTerminal, seedConversations, googleConfigured, authUser }) => {
     const config = {
       mode: 'live',
       model: 'Qwen3-1.7B',
@@ -40,6 +42,7 @@ async function installMockApi(page: Page, options: {
       assistantCount: number
       prematureRequests: number
       stopCompleted: boolean
+      workspaceHeaderFailures: number
     } = {
       turnRequests: [],
       conversations: [],
@@ -51,8 +54,15 @@ async function installMockApi(page: Page, options: {
       assistantCount: 0,
       prematureRequests: 0,
       stopCompleted: false,
+      workspaceHeaderFailures: 0,
     }
     let sessionReady = false
+    let authReady = false
+    let storedUser: null | { id: string; email: string; provider: 'email' | 'google' } = null
+    try { storedUser = JSON.parse(localStorage.getItem('luma-auth-test-user') ?? 'null') } catch { storedUser = null }
+    if (!storedUser && authUser) storedUser = authUser
+    const auth = { user: storedUser, googleClientId: googleConfigured ? 'synthetic-client-id.apps.googleusercontent.com' : null, googleNonce: googleConfigured ? 'synthetic-auth-nonce' : null }
+    let preferences = { theme: 'dark' as 'dark' | 'light' | 'system', model: config.model, voiceInputEnabled: true, readAloudEnabled: false, voiceName: '', voiceRate: 1 }
     if (seedConversations) {
       const updatedAt = new Date().toISOString()
       state.conversations = [
@@ -79,9 +89,43 @@ async function installMockApi(page: Page, options: {
         sessionReady = true
         return jsonResponse(config)
       }
+      if (url.pathname === '/api/auth' && method === 'GET') {
+        if (!sessionReady) state.prematureRequests += 1
+        authReady = true
+        return jsonResponse(auth)
+      }
+      if (url.pathname.startsWith('/api/auth/') && method === 'POST') {
+        if (!sessionReady || !authReady) state.prematureRequests += 1
+        const requestCount = Number(localStorage.getItem('luma-auth-test-count') ?? '0') + 1
+        localStorage.setItem('luma-auth-test-count', String(requestCount))
+        if (url.pathname.endsWith('/logout')) {
+          auth.user = null
+          localStorage.removeItem('luma-auth-test-user')
+        }
+        else {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { email?: string }
+          if (url.pathname.endsWith('/login') && body.email === 'missing@example.test') return jsonResponse({ detail: 'Account not found.' }, 401)
+          auth.user = { id: url.pathname.endsWith('/google') ? 'synthetic-google-user' : 'synthetic-user', email: body.email ?? 'mock-google@example.test', provider: url.pathname.endsWith('/google') ? 'google' : 'email' }
+          localStorage.setItem('luma-auth-test-user', JSON.stringify(auth.user))
+        }
+        return new Response(null, { status: 204 })
+      }
       if (url.pathname !== '/api/session' && !sessionReady) {
         state.prematureRequests += 1
         return jsonResponse({ detail: 'Session cookie has not been initialized.' }, 401)
+      }
+      if (!url.pathname.startsWith('/api/auth') && !(url.pathname === '/api/session' && method === 'GET')) {
+        const workspace = new Headers(init?.headers).get('X-Workspace')
+        const expectedWorkspace = auth.user?.id ?? 'guest'
+        if (!authReady || workspace !== expectedWorkspace) {
+          state.workspaceHeaderFailures += 1
+          return jsonResponse({ detail: 'Workspace changed. Reload to continue.' }, 409)
+        }
+      }
+      if (url.pathname === '/api/preferences' && method === 'GET') return jsonResponse(preferences)
+      if (url.pathname === '/api/preferences' && method === 'PATCH') {
+        preferences = { ...preferences, ...JSON.parse(String(init?.body ?? '{}')) as Partial<typeof preferences> }
+        return jsonResponse(preferences)
       }
       if (url.pathname === '/api/profile' && method === 'GET') return jsonResponse(state.profile)
       if (url.pathname === '/api/profile' && method === 'PATCH') {
@@ -230,6 +274,8 @@ async function installMockApi(page: Page, options: {
     sseModelLimit: options.sseModelLimit ?? false,
     hangAfterTerminal: options.hangAfterTerminal ?? false,
     seedConversations: options.seedConversations ?? false,
+    googleConfigured: options.googleConfigured ?? false,
+    authUser: options.authUser ?? null,
   })
 }
 
@@ -249,6 +295,9 @@ async function turnRequests(page: Page) {
 test('desktop and mobile home screens remain usable at both viewport sizes', async ({ page }) => {
   await mockPage(page)
   await page.setViewportSize({ width: 1472, height: 750 })
+  await expect(page).toHaveTitle('GPT — independent AI chat')
+  await expect(page.getByRole('button', { name: 'GPT home' })).toContainText('GPT')
+  await expect(page.getByTestId('sign-in-topbar')).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Hey, there. Ready to dive in?' })).toBeVisible()
   await expect(page.getByTestId('model-selector')).toContainText('Qwen3-1.7B')
   await expect(page.getByTestId('composer-input')).toBeVisible()
@@ -277,6 +326,97 @@ test('desktop and mobile home screens remain usable at both viewport sizes', asy
   }
   await page.getByRole('button', { name: 'Open conversations' }).click()
   await expect(page.getByTestId('new-chat')).toBeVisible()
+})
+
+test('sign-in form validates locally, supports guest continuation, and completes an email account flow', async ({ page }) => {
+  let googleScriptRequests = 0
+  await page.route('https://accounts.google.com/gsi/client', async (route) => {
+    googleScriptRequests += 1
+    await route.fulfill({ contentType: 'application/javascript', body: '' })
+  })
+  await mockPage(page)
+
+  await page.getByTestId('sign-in-topbar').click()
+  await expect(page.getByTestId('auth-dialog')).toBeVisible()
+  expect(googleScriptRequests).toBe(0)
+  await page.getByTestId('auth-continue-guest').click()
+  await expect(page.getByTestId('auth-dialog')).toHaveCount(0)
+  await expect(page.locator('.profile-copy').first()).toContainText('Guest')
+
+  await page.getByTestId('sign-in-topbar').click()
+  await expect(page.getByTestId('auth-dialog')).toBeVisible()
+  if (process.env.UPDATE_SCREENSHOTS === '1') {
+    const screenshotDirectory = resolve(process.cwd(), '../docs/screenshots')
+    await mkdir(screenshotDirectory, { recursive: true })
+    await page.screenshot({ path: resolve(screenshotDirectory, 'gpt-sign-in.png'), fullPage: true })
+  }
+
+  await page.getByTestId('auth-email').fill('missing@example.test')
+  await page.getByTestId('auth-password').fill('A-long-synthetic-passphrase')
+  await page.getByTestId('auth-submit').click()
+  await expect(page.getByTestId('auth-error')).toContainText('was not recognized')
+
+  await page.getByTestId('auth-mode-register').click()
+  await page.getByTestId('auth-email').fill('sample-user@example.test')
+  await page.getByTestId('auth-password').fill('short')
+  await page.getByTestId('auth-submit').click()
+  await expect(page.getByTestId('auth-error')).toContainText('between 12 and 128 characters')
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('luma-auth-test-count'))).toBe('1')
+
+  await page.getByTestId('auth-password').fill('Synthetic-passphrase-124')
+  const reloaded = page.waitForEvent('load')
+  await page.getByTestId('auth-submit').click()
+  await reloaded
+  await expect(page.getByTestId('sign-in-topbar')).toHaveCount(0)
+  await expect(page.locator('.profile-copy').first()).toContainText('sample-user@example.test')
+  await expect(page.getByTestId('profile-sign-out')).toHaveCount(0)
+  expect(googleScriptRequests).toBe(0)
+})
+
+test('Google Identity Services loads only for sign-in and receives the fresh nonce', async ({ page }) => {
+  let googleScriptRequests = 0
+  await page.route('https://accounts.google.com/gsi/client', async (route) => {
+    googleScriptRequests += 1
+    await route.fulfill({
+      contentType: 'application/javascript',
+      body: `
+        window.google = { accounts: { id: {
+          initialize(options) { window.__gptGsiOptions = options; },
+          renderButton(target) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = 'Continue with Google';
+            button.addEventListener('click', () => window.__gptGsiOptions.callback({ credential: 'synthetic-google-credential' }));
+            target.append(button);
+          },
+          cancel() {}
+        } } };
+      `,
+    })
+  })
+  await installMockApi(page, { googleConfigured: true })
+  await page.goto('/')
+  expect(googleScriptRequests).toBe(0)
+
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.getByTestId('sign-in-topbar').click()
+  const googleButton = page.getByRole('button', { name: 'Continue with Google' })
+  await expect(googleButton).toBeVisible()
+  await expect.poll(() => googleScriptRequests).toBe(1)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  await page.getByTestId('auth-submit').scrollIntoViewIfNeeded()
+  await expect(page.getByTestId('auth-submit')).toBeInViewport()
+  await page.locator('.auth-backdrop').evaluate((element) => element.scrollTo({ top: 0 }))
+  await expect(page.getByRole('button', { name: 'Close sign in' })).toBeInViewport()
+  const nonce = await page.evaluate(() => (window as Window & { __gptGsiOptions?: { nonce?: string } }).__gptGsiOptions?.nonce)
+  expect(nonce).toBe('synthetic-auth-nonce')
+
+  const reloaded = page.waitForEvent('load')
+  await googleButton.click()
+  await reloaded
+  await expect(page.getByTestId('sign-in-topbar')).toHaveCount(0)
+  await expect(page.locator('.profile-copy').first()).toContainText('mock-google@example.test')
+  expect(googleScriptRequests).toBe(1)
 })
 
 test('the model picker and theme setting persist their choices locally', async ({ page }) => {
@@ -381,8 +521,11 @@ test('streamed text appears before completion and Stop ends the response', async
 test('session initializes before any history request can race its cookie', async ({ page }) => {
   await mockPage(page, { sessionDelayMs: 300 })
   await page.waitForTimeout(40)
-  const prematureRequests = await page.evaluate(() => (window as unknown as { __lumaMock: { prematureRequests: number } }).__lumaMock.prematureRequests)
-  expect(prematureRequests).toBe(0)
+  const guardCounts = await page.evaluate(() => {
+    const mock = (window as unknown as { __lumaMock: { prematureRequests: number; workspaceHeaderFailures: number } }).__lumaMock
+    return { prematureRequests: mock.prematureRequests, workspaceHeaderFailures: mock.workspaceHeaderFailures }
+  })
+  expect(guardCounts).toEqual({ prematureRequests: 0, workspaceHeaderFailures: 0 })
 })
 
 test('a delayed new-chat request does not hijack a conversation opened in the meantime', async ({ page }) => {

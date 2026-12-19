@@ -9,8 +9,8 @@ Run the browser app, one API service, and PostgreSQL in Docker Compose. Keep con
 
 ## Why
 
-The interview app needs durable conversation history and reliable idempotency across API restarts. PostgreSQL handles both without introducing another datastore. One API process and one database are easier to operate on a small single VM, while the same-origin proxy preserves streaming without requiring CORS configuration.
+The app needs durable conversation history and reliable idempotency across API restarts. PostgreSQL handles both without introducing another datastore. One API process and one database are easier to operate on a small single VM, while the same-origin proxy preserves streaming without requiring CORS configuration.
 
 ## Trade-offs
 
-This is not highly available: the VM and database volume remain single failure domains. A named volume survives container recreation but is not a backup; operators must schedule and test database backups. Avoid splitting the API into workers, queues, or additional services until measured load or availability needs justify the added cost. Keep the database and API unexposed, and put a trusted HTTPS and authentication proxy in front of the loopback web port before public use.
+This is not highly available: the VM and database volume remain single failure domains. A named volume survives container recreation but is not a backup; operators must schedule, secure, and test database backups. Generation slots are process-local, so the current one-worker API must not be horizontally scaled until admission control is shared. The public demo intentionally has no sign-in; add an identity gateway in front of the HTTPS web entry point if access must be restricted.

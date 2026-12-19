@@ -5,6 +5,19 @@
 secrets/*
 !secrets/.gitkeep
 
+# Local database exports and key material
+*.sql
+!backend/migrations/*.sql
+*.sql.gz
+*.dump
+*.backup
+*.pgdump
+.pgpass
+*.pem
+*.key
+*.p12
+*.pfx
+
 # JavaScript and Python build output
 node_modules/
 frontend/dist/

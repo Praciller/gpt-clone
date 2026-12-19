@@ -2,6 +2,17 @@
 .env
 .env.*
 secrets/
+*.sql
+!backend/migrations/*.sql
+*.sql.gz
+*.dump
+*.backup
+*.pgdump
+.pgpass
+*.pem
+*.key
+*.p12
+*.pfx
 **/node_modules
 **/dist
 **/__pycache__

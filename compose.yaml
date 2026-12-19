@@ -16,6 +16,11 @@ services:
       timeout: 3s
       retries: 12
       start_period: 5s
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
 
   db-test:
     image: postgres:17-alpine
@@ -72,6 +77,11 @@ services:
       timeout: 3s
       retries: 6
       start_period: 10s
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
     networks:
       - application
       - database
@@ -93,6 +103,11 @@ services:
       timeout: 3s
       retries: 6
       start_period: 5s
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
     networks:
       application: {}
       edge: {}

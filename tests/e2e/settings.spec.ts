@@ -168,6 +168,21 @@ test('signed-in settings show account identity and save preferences without touc
     contentType: 'application/json',
     body: JSON.stringify({ mode: 'demo', model: 'GPT Demo', models: ['GPT Demo', 'Qwen3-1.7B'] }),
   }))
+  await page.route('**/api/conversations**', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ conversations: [] }),
+  }))
+  await page.route('**/api/projects', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ projects: [] }),
+  }))
+  await page.route('**/api/usage', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({ resetAt: new Date(Date.now() + 86_400_000).toISOString(), models: [] }),
+  }))
 
   await openSettings(page)
   await expect(page.getByTestId('settings-account-email')).toHaveText(email)
@@ -221,6 +236,7 @@ test('signed-in settings show account identity and save preferences without touc
   await expect(page.getByTestId('composer-input')).toBeVisible()
   await openSettings(page)
   await expect(page.getByTestId('settings-account-email')).toHaveCount(0)
+  await page.getByTestId('settings-nav-data').click()
   await expect(page.getByTestId('settings-erase-session')).toBeVisible()
   await expect(page.locator('.settings-profile-name')).toHaveText('Guest Sample')
   await page.getByTestId('settings-nav-personalization').click()

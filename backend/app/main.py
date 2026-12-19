@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import Settings
-from app.database import create_pool, run_migrations
+from app.database import create_pool, purge_expired_data, run_migrations
 from app.errors import ApiError
 from app.providers import DemoProvider, LiveProvider, create_provider
 from app.routes import register_routes
@@ -62,12 +62,9 @@ def create_app(
                     await asyncio.sleep(3_600)
                     try:
                         async with pool.acquire() as connection:
-                            await connection.execute("DELETE FROM sessions WHERE expires_at < NOW()")
-                            await connection.execute(
-                                "DELETE FROM daily_live_usage WHERE usage_day < (NOW() AT TIME ZONE 'UTC')::date - 7"
-                            )
+                            await purge_expired_data(connection)
                     except Exception:
-                        logger.error("Periodic session cleanup failed")
+                        logger.error("Periodic data cleanup failed")
 
             cleanup_task = asyncio.create_task(prune_expired_rows())
             yield
@@ -112,7 +109,14 @@ def create_app(
                 return JSONResponse(
                     status_code=403, content={"detail": "Cross-origin request blocked."}
                 )
-        return await call_next(request)
+        response = await call_next(request)
+        if request.url.path.startswith("/api/"):
+            is_event_stream = response.headers.get("content-type", "").lower().startswith(
+                "text/event-stream"
+            )
+            cache_control = "no-store, no-transform" if is_event_stream else "no-store"
+            response.headers["Cache-Control"] = cache_control
+        return response
 
     @app.exception_handler(ApiError)
     async def api_error_handler(_: Request, error: ApiError) -> JSONResponse:

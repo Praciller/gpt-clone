@@ -7,13 +7,16 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 import asyncpg
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.database import purge_expired_data, run_migrations
 from app.config import ModelTarget, Settings
 from app.generation import ActiveTurn, turn_stream
 from app.main import create_app
@@ -275,6 +278,19 @@ def test_cross_origin_write_is_rejected(client: TestClient):
     assert response.json() == {"detail": "Cross-origin request blocked."}
 
 
+def test_sse_response_is_not_cached_or_transformed(client: TestClient):
+    conversation_id = client.post("/api/conversations", json={}).json()["id"]
+    with client.stream(
+        "POST",
+        f"/api/conversations/{conversation_id}/turns",
+        json={"clientTurnId": str(uuid4()), "content": "hello"},
+        headers={"Origin": "http://testserver"},
+    ) as response:
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store, no-transform"
+        assert _events(response)[-1]["type"] == "completed"
+
+
 class SlowDemoProvider:
     async def stream(self, history: list[tuple[str, str]]):
         yield "first chunk "
@@ -289,6 +305,20 @@ class FastLiveProvider:
         history: list[tuple[str, str]],
         max_output_tokens: int,
     ):
+        yield f"Answer from {target.id}."
+
+
+class CapturingLiveProvider(FastLiveProvider):
+    def __init__(self) -> None:
+        self.histories: list[list[tuple[str, str]]] = []
+
+    async def stream(
+        self,
+        target: ModelTarget,
+        history: list[tuple[str, str]],
+        max_output_tokens: int,
+    ):
+        self.histories.append(list(history))
         yield f"Answer from {target.id}."
 
 
@@ -613,3 +643,532 @@ def test_local_model_slot_returns_503_then_releases_after_stop(settings: Setting
             model="Primary-Qwen",
         )
         assert after_release[-1]["type"] == "completed"
+
+
+def test_profile_projects_conversation_organization_and_export(settings: Settings):
+    with TestClient(create_app(settings)) as owner, TestClient(create_app(settings)) as other:
+        profile = owner.get("/api/profile")
+        assert profile.status_code == 200
+        assert profile.headers["cache-control"] == "no-store"
+        assert profile.json() == {"displayName": "", "nickname": "", "customInstructions": ""}
+        assert owner.get("/api/session").json() == {
+            "mode": "demo",
+            "model": "Luma Demo",
+            "models": ["Luma Demo"],
+        }
+
+        saved = owner.patch(
+            "/api/profile",
+            json={
+                "displayName": "  Ada Lovelace  ",
+                "nickname": "  Ada  ",
+                "customInstructions": "  Use short answers.  ",
+            },
+        )
+        assert saved.status_code == 200
+        assert saved.json() == {
+            "displayName": "Ada Lovelace",
+            "nickname": "Ada",
+            "customInstructions": "Use short answers.",
+        }
+        assert owner.patch("/api/profile", json={"nickname": "  A  "}).json() == {
+            "displayName": "Ada Lovelace",
+            "nickname": "A",
+            "customInstructions": "Use short answers.",
+        }
+        assert owner.patch("/api/profile", json={}).status_code == 422
+        assert owner.patch("/api/profile", json={"displayName": None}).status_code == 422
+        assert owner.patch("/api/profile", json={"displayName": "x" * 49}).status_code == 422
+        assert owner.patch("/api/profile", json={"displayName": "\x00"}).status_code == 422
+        assert other.get("/api/profile").json() == {
+            "displayName": "",
+            "nickname": "",
+            "customInstructions": "",
+        }
+
+        project = owner.post("/api/projects", json={"name": "  Research  "})
+        assert project.status_code == 200
+        assert project.json()["name"] == "Research"
+        assert project.headers["cache-control"] == "no-store"
+        project_id = project.json()["id"]
+        assert owner.patch(
+            f"/api/projects/{project_id}", json={"name": "  Archive  "}
+        ).json() == {"id": project_id, "name": "Archive"}
+        assert owner.patch(
+            f"/api/projects/{project_id}", json={"name": " "}
+        ).status_code == 422
+        assert other.patch(
+            f"/api/projects/{project_id}", json={"name": "stolen"}
+        ).status_code == 404
+        assert other.get("/api/projects").json() == {"projects": []}
+
+        conversation = owner.post(
+            "/api/conversations", json={"projectId": project_id}
+        )
+        assert conversation.status_code == 200
+        conversation_id = conversation.json()["id"]
+        assert conversation.json()["projectId"] == project_id
+        assert conversation.json()["pinned"] is False
+        assert conversation.json()["archived"] is False
+        assert conversation.json()["temporary"] is False
+        assert other.get(f"/api/conversations/{conversation_id}").status_code == 404
+        assert other.post(
+            "/api/conversations", json={"projectId": project_id}
+        ).status_code == 404
+        other_conversation_id = other.post("/api/conversations", json={}).json()["id"]
+        other_token = other.cookies.get(settings.cookie_name)
+        assert other_token
+
+        async def reject_cross_session_project_reference() -> None:
+            connection = await asyncpg.connect(settings.database_url)
+            try:
+                other_session_id = await connection.fetchval(
+                    "SELECT id FROM sessions WHERE token_hash = $1",
+                    hashlib.sha256(other_token.encode("utf-8")).digest(),
+                )
+                with pytest.raises(asyncpg.ForeignKeyViolationError):
+                    await connection.execute(
+                        "UPDATE conversations SET project_id = $2 WHERE id = $1",
+                        other_conversation_id,
+                        project_id,
+                    )
+                assert other_session_id is not None
+            finally:
+                await connection.close()
+
+        asyncio.run(reject_cross_session_project_reference())
+
+        assert owner.patch(
+            f"/api/conversations/{conversation_id}", json={"pinned": "true"}
+        ).status_code == 422
+        pinned = owner.patch(
+            f"/api/conversations/{conversation_id}", json={"pinned": True}
+        )
+        assert pinned.status_code == 200 and pinned.json()["pinned"] is True
+        archived = owner.patch(
+            f"/api/conversations/{conversation_id}", json={"archived": True}
+        )
+        assert archived.json()["archived"] is True
+        assert archived.json()["pinned"] is False
+        assert owner.get("/api/conversations").json()["conversations"] == []
+        assert owner.get("/api/conversations", params={"archived": "true"}).json()[
+            "conversations"
+        ][0]["id"] == conversation_id
+        assert owner.patch(f"/api/conversations/{conversation_id}", json={}).status_code == 422
+        assert owner.patch(
+            f"/api/conversations/{conversation_id}", json={"projectId": "bad\x00id"}
+        ).status_code == 422
+
+        export_response = owner.get("/api/export")
+        assert export_response.status_code == 200
+        assert export_response.headers["cache-control"] == "no-store"
+        assert "attachment;" in export_response.headers["content-disposition"]
+        exported = export_response.json()
+        assert exported["profile"]["displayName"] == "Ada Lovelace"
+        assert exported["projects"] == [{"id": project_id, "name": "Archive"}]
+        assert exported["conversations"][0]["id"] == conversation_id
+        assert exported["conversations"][0]["archived"] is True
+        assert exported["conversations"][0]["messages"] == []
+        assert exported["truncated"] is False
+        assert owner.delete(f"/api/projects/{project_id}").status_code == 204
+        assert owner.get(f"/api/conversations/{conversation_id}").json()["projectId"] is None
+
+        for index in range(30):
+            created = owner.post("/api/projects", json={"name": f"Project {index}"})
+            assert created.status_code == 200
+        capped = owner.post("/api/projects", json={"name": "One too many"})
+        assert capped.status_code == 429
+        assert capped.json() == {"detail": "Project limit reached."}
+
+
+def test_export_bounds_message_size_and_marks_truncated(settings: Settings):
+    with TestClient(create_app(settings)) as client:
+        conversation_id = client.post("/api/conversations", json={}).json()["id"]
+        events, _ = _post_turn(client, conversation_id, content="export this chat")
+        assert events[-1]["type"] == "completed"
+        messages = client.get(f"/api/conversations/{conversation_id}").json()["messages"]
+        user_message_id = next(message["id"] for message in messages if message["role"] == "user")
+        marker = "sensitive-export-payload"
+
+        async def replace_with_large_message() -> None:
+            connection = await asyncpg.connect(settings.database_url)
+            try:
+                await connection.execute(
+                    "UPDATE messages SET content = $2 WHERE id = $1",
+                    user_message_id,
+                    marker + ("x" * 100_001),
+                )
+            finally:
+                await connection.close()
+
+        asyncio.run(replace_with_large_message())
+        response = client.get("/api/export")
+        assert response.status_code == 200
+        assert len(response.content) <= 5 * 1024 * 1024
+        assert response.json()["truncated"] is True
+        assert marker not in response.text
+
+
+def test_temporary_chat_hidden_expires_and_is_purged(settings: Settings):
+    with TestClient(create_app(settings)) as client:
+        temporary = client.post("/api/conversations", json={"temporary": True})
+        assert temporary.status_code == 200
+        conversation_id = temporary.json()["id"]
+        assert temporary.json()["temporary"] is True
+        assert temporary.json()["projectId"] is None
+        assert client.post(
+            "/api/conversations", json={"temporary": True, "projectId": str(uuid4())}
+        ).status_code == 422
+
+        events, _ = _post_turn(client, conversation_id, content="Sensitive first line")
+        assert events[-1]["type"] == "completed"
+        detail = client.get(f"/api/conversations/{conversation_id}")
+        assert detail.status_code == 200
+        assert detail.json()["title"] == "New chat"
+        assert detail.json()["temporary"] is True
+        assert client.get("/api/conversations").json()["conversations"] == []
+        assert client.get("/api/conversations", params={"q": "Sensitive"}).json()[
+            "conversations"
+        ] == []
+        assert client.patch(
+            f"/api/conversations/{conversation_id}", json={"pinned": True}
+        ).status_code == 409
+        export = client.get("/api/export").json()
+        assert conversation_id not in json.dumps(export)
+        assert "Sensitive first line" not in json.dumps(export)
+
+        token = client.cookies.get(settings.cookie_name)
+        assert token
+        async def expire_and_purge() -> int:
+            connection = await asyncpg.connect(settings.database_url)
+            try:
+                session_id = await connection.fetchval(
+                    "SELECT id FROM sessions WHERE token_hash = $1",
+                    hashlib.sha256(token.encode("utf-8")).digest(),
+                )
+                await connection.execute(
+                    "UPDATE conversations SET temporary_expires_at = NOW() - INTERVAL '1 second' WHERE id = $1",
+                    conversation_id,
+                )
+                return await connection.fetchval(
+                    "SELECT COUNT(*) FROM conversations WHERE session_id = $1 AND temporary = TRUE",
+                    session_id,
+                )
+            finally:
+                await connection.close()
+
+        assert asyncio.run(expire_and_purge()) == 1
+        assert client.get(f"/api/conversations/{conversation_id}").status_code == 404
+        assert client.delete(f"/api/conversations/{conversation_id}").status_code == 404
+
+        async def purge() -> int:
+            connection = await asyncpg.connect(settings.database_url)
+            try:
+                await purge_expired_data(connection)
+                return await connection.fetchval(
+                    "SELECT COUNT(*) FROM conversations WHERE id = $1", conversation_id
+                )
+            finally:
+                await connection.close()
+
+        assert asyncio.run(purge()) == 0
+
+
+def test_session_delete_cascades_and_clears_cookie(settings: Settings):
+    with TestClient(create_app(settings)) as owner, TestClient(create_app(settings)) as other:
+        token = owner.get("/api/session").status_code == 200 and owner.cookies.get(settings.cookie_name)
+        assert token
+        project = owner.post("/api/projects", json={"name": "Personal"}).json()
+        conversation = owner.post(
+            "/api/conversations", json={"projectId": project["id"]}
+        ).json()
+
+        deleted = owner.delete("/api/session", headers={"Origin": "http://testserver"})
+        assert deleted.status_code == 204
+        assert deleted.headers["cache-control"] == "no-store"
+        assert "Max-Age=0" in deleted.headers["set-cookie"]
+        assert owner.get("/api/profile").json() == {
+            "displayName": "",
+            "nickname": "",
+            "customInstructions": "",
+        }
+        assert owner.get("/api/projects").json() == {"projects": []}
+        assert owner.get(f"/api/conversations/{conversation['id']}").status_code == 404
+        assert other.get("/api/projects").json() == {"projects": []}
+
+        async def old_session_exists() -> bool:
+            connection = await asyncpg.connect(settings.database_url)
+            try:
+                return await connection.fetchval(
+                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE token_hash = $1)",
+                    hashlib.sha256(token.encode("utf-8")).digest(),
+                )
+            finally:
+                await connection.close()
+
+        assert asyncio.run(old_session_exists()) is False
+
+
+def test_session_delete_rejects_active_response(settings: Settings):
+    app = create_app(settings, provider_factory=lambda _: SlowDemoProvider())
+    with TestClient(app) as client:
+        conversation_id = client.post("/api/conversations", json={}).json()["id"]
+        body = {"clientTurnId": str(uuid4()), "content": "slow response"}
+
+        def send_turn():
+            with client.stream(
+                "POST",
+                f"/api/conversations/{conversation_id}/turns",
+                json=body,
+                headers={"Origin": "http://testserver"},
+            ) as response:
+                return response.status_code, _events(response)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            first = executor.submit(send_turn)
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                detail = client.get(f"/api/conversations/{conversation_id}").json()
+                if any(message["status"] == "streaming" for message in detail["messages"]):
+                    break
+                time.sleep(0.05)
+            else:
+                pytest.fail("Response did not enter streaming state.")
+
+            blocked = client.delete("/api/session", headers={"Origin": "http://testserver"})
+            assert blocked.status_code == 409
+            assert blocked.json() == {
+                "detail": "Stop active responses before deleting this session."
+            }
+            stopped = client.post(
+                f"/api/conversations/{conversation_id}/stop",
+                json={},
+                headers={"Origin": "http://testserver"},
+            )
+            assert stopped.status_code == 204
+            status_code, events = first.result(timeout=5)
+            assert status_code == 200 and events[-1]["type"] == "stopped"
+
+        assert client.delete("/api/session", headers={"Origin": "http://testserver"}).status_code == 204
+
+
+def test_live_preferences_usage_and_regeneration_preserve_current_prompt(settings: Settings):
+    _clear_live_usage(settings.database_url)
+    live = _live_settings(settings)
+    provider = CapturingLiveProvider()
+    app = create_app(live, provider_factory=lambda _: provider)
+    with TestClient(app) as client:
+        profile = client.patch(
+            "/api/profile", json={"customInstructions": "Use concise bullet points."}
+        )
+        assert profile.status_code == 200
+        conversation_id = client.post("/api/conversations", json={}).json()["id"]
+        prompt = "Explain indexes. " + ("Keep the answer practical. " * 110)
+        first, _ = _post_turn(
+            client,
+            conversation_id,
+            content=prompt,
+            model="Primary-Qwen",
+        )
+        assert first[-1]["type"] == "completed"
+        assert provider.histories[0][0][0] == "user"
+        assert "Use concise bullet points." in provider.histories[0][0][1]
+        assert provider.histories[0][-1] == ("user", prompt)
+
+        regenerate = {
+            "clientTurnId": str(uuid4()),
+            "regenerate": True,
+            "model": "Primary-Qwen",
+        }
+        with client.stream(
+            "POST",
+            f"/api/conversations/{conversation_id}/turns",
+            json=regenerate,
+            headers={"Origin": "http://testserver"},
+        ) as response:
+            assert response.status_code == 200
+            regen_events = _events(response)
+        assert regen_events[-1]["type"] == "completed"
+        assert provider.histories[1][0][0] == "user"
+        assert provider.histories[1][-1] == ("user", prompt)
+
+        usage = client.get("/api/usage")
+        assert usage.status_code == 200
+        assert usage.headers["cache-control"] == "no-store"
+        data = usage.json()
+        assert data["resetAt"].endswith("Z")
+        assert data["models"] == [
+            {
+                "model": "Primary-Qwen",
+                "requests": 2,
+                "requestLimit": live.session_live_requests_per_model_per_day,
+                "reservedTokens": data["models"][0]["reservedTokens"],
+                "tokenLimit": live.session_live_tokens_per_model_per_day,
+            },
+            {
+                "model": "Alternate-Qwen",
+                "requests": 0,
+                "requestLimit": live.session_live_requests_per_model_per_day,
+                "reservedTokens": 0,
+                "tokenLimit": live.session_live_tokens_per_model_per_day,
+            },
+        ]
+        assert data["models"][0]["reservedTokens"] > 0
+
+        temporary_id = client.post(
+            "/api/conversations", json={"temporary": True}
+        ).json()["id"]
+        temp_events, _ = _post_turn(
+            client,
+            temporary_id,
+            content="temporary prompt",
+            model="Primary-Qwen",
+        )
+        assert temp_events[-1]["type"] == "completed"
+        assert provider.histories[2] == [("user", "temporary prompt")]
+
+
+def test_custom_instruction_context_rejection_does_not_reserve_usage(settings: Settings):
+    _clear_live_usage(settings.database_url)
+    live = replace(_live_settings(settings), max_context_budget=1_000)
+    with TestClient(create_app(live, provider_factory=lambda _: FastLiveProvider())) as client:
+        assert client.patch(
+            "/api/profile", json={"customInstructions": "i" * 300}
+        ).status_code == 200
+        conversation_id = client.post("/api/conversations", json={}).json()["id"]
+        response = client.post(
+            f"/api/conversations/{conversation_id}/turns",
+            json={
+                "clientTurnId": str(uuid4()),
+                "content": "m" * 700,
+                "model": "Primary-Qwen",
+            },
+            headers={"Origin": "http://testserver"},
+        )
+        assert response.status_code == 413
+        assert "custom instructions" in response.json()["detail"]
+        usage = client.get("/api/usage").json()["models"][0]
+        assert usage["requests"] == 0
+        assert usage["reservedTokens"] == 0
+
+
+def test_live_provider_keeps_saved_preferences_in_user_role(settings: Settings):
+    from app.providers import LiveProvider
+
+    live = _live_settings(settings)
+
+    async def run() -> list[dict[str, object]]:
+        provider = LiveProvider(live)
+        target = live.targets[0]
+        original = provider._local_clients[target.id]
+        await original.aclose()
+        captured: dict[str, object] = {}
+
+        async def respond(request: httpx.Request) -> httpx.Response:
+            captured.update(json.loads(request.content))
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+                    "data: [DONE]\n\n"
+                ).encode(),
+            )
+
+        provider._local_clients[target.id] = httpx.AsyncClient(
+            transport=httpx.MockTransport(respond), trust_env=False
+        )
+        try:
+            output = [
+                delta
+                async for delta in provider._stream_local(
+                    target,
+                    [("user", "My saved response preferences: be concise."), ("user", "Prompt")],
+                    64,
+                )
+            ]
+            assert output == ["ok"]
+            return captured["messages"]
+        finally:
+            await provider.close()
+
+    messages = asyncio.run(run())
+    assert messages[0]["role"] == "system"
+    assert messages[0]["content"] != "My saved response preferences: be concise."
+    assert messages[1] == {
+        "role": "user",
+        "content": "My saved response preferences: be concise.",
+    }
+    assert messages[2] == {"role": "user", "content": "Prompt"}
+
+
+def test_migration_002_upgrades_existing_rows_and_reruns_safely(settings: Settings):
+    async def run() -> None:
+        schema = f"migration_upgrade_{uuid4().hex}"
+        connection = await asyncpg.connect(settings.database_url)
+        await connection.execute(f'CREATE SCHEMA "{schema}"')
+        await connection.close()
+
+        pool = await asyncpg.create_pool(
+            settings.database_url,
+            min_size=1,
+            max_size=1,
+            server_settings={"search_path": schema},
+        )
+        try:
+            migration_dir = Path(__file__).resolve().parents[1] / "migrations"
+            async with pool.acquire() as isolated:
+                await isolated.execute((migration_dir / "001_initial.sql").read_text("utf-8"))
+                await isolated.execute(
+                    """
+                    CREATE TABLE schema_migrations (
+                        version TEXT PRIMARY KEY,
+                        applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                    )
+                    """
+                )
+                await isolated.execute(
+                    "INSERT INTO schema_migrations(version) VALUES ('001_initial.sql')"
+                )
+                await isolated.execute(
+                    """
+                    INSERT INTO sessions(id, token_hash, expires_at)
+                    VALUES ('legacy-session', $1, NOW() + INTERVAL '1 day')
+                    """,
+                    bytes(range(32)),
+                )
+                await isolated.execute(
+                    """
+                    INSERT INTO conversations(id, session_id, title)
+                    VALUES ('legacy-conversation', 'legacy-session', 'Older title')
+                    """
+                )
+
+            await run_migrations(pool, migration_dir)
+            await run_migrations(pool, migration_dir)
+            async with pool.acquire() as isolated:
+                row = await isolated.fetchrow(
+                    """
+                    SELECT c.title, c.pinned, c.archived, c.project_id, c.temporary,
+                           s.display_name, s.nickname, s.custom_instructions
+                    FROM conversations c JOIN sessions s ON s.id = c.session_id
+                    WHERE c.id = 'legacy-conversation'
+                    """
+                )
+                versions = await isolated.fetchval("SELECT COUNT(*) FROM schema_migrations")
+            assert row["title"] == "Older title"
+            assert row["pinned"] is False
+            assert row["archived"] is False
+            assert row["project_id"] is None
+            assert row["temporary"] is False
+            assert row["display_name"] == row["nickname"] == row["custom_instructions"] == ""
+            assert versions == 2
+        finally:
+            await pool.close()
+            cleanup = await asyncpg.connect(settings.database_url)
+            try:
+                await cleanup.execute(f'DROP SCHEMA "{schema}" CASCADE')
+            finally:
+                await cleanup.close()
+
+    asyncio.run(run())

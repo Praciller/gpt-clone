@@ -12,6 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.config import ModelTarget, Settings
+from app.account_routes import register_account_routes
 from app.errors import ApiError
 from app.generation import (
     ActiveTurn,
@@ -20,7 +21,11 @@ from app.generation import (
     run_generation as _run_generation,
     turn_stream as _turn_stream,
 )
-from app.models import RenameConversationBody, TurnBody
+from app.models import (
+    CreateConversationBody,
+    TurnBody,
+    UpdateConversationBody,
+)
 from app.quotas import (
     RETRY_MINUTE_SECONDS,
     local_token_estimate as _local_token_estimate,
@@ -36,7 +41,6 @@ from app.utils import (
     text_budget_size as _text_budget_size,
     utc_iso as _utc_iso,
 )
-
 
 def register_routes(app: FastAPI, config: Settings) -> None:
     async def current_session_id(request: Request, response: Response) -> str:
@@ -87,17 +91,34 @@ def register_routes(app: FastAPI, config: Settings) -> None:
     ) -> asyncpg.Record | None:
         suffix = " FOR UPDATE" if for_update else ""
         return await connection.fetchrow(
-            f"SELECT id, title, created_at, updated_at FROM conversations WHERE id = $1 AND session_id = $2{suffix}",
+            f"""
+            SELECT id, title, created_at, updated_at, pinned, archived, project_id,
+                   temporary, temporary_expires_at
+            FROM conversations
+            WHERE id = $1 AND session_id = $2
+              AND (temporary = FALSE OR temporary_expires_at > NOW())
+            {suffix}
+            """,
             conversation_id,
             session_id,
         )
 
-    def _conversation_summary(row: asyncpg.Record) -> dict[str, str]:
+    def _conversation_summary(row: asyncpg.Record) -> dict[str, Any]:
         return {
             "id": row["id"],
             "title": row["title"],
             "updatedAt": _utc_iso(row["updated_at"]),
+            "pinned": row["pinned"],
+            "archived": row["archived"],
+            "projectId": row["project_id"],
+            "temporary": row["temporary"],
         }
+
+    def _preference_context(instructions: str) -> str:
+        return (
+            "My saved response preferences are below. Follow them when relevant:\n"
+            f"{instructions}"
+        )
 
     @app.get("/health")
     async def health(request: Request) -> dict[str, str]:
@@ -118,19 +139,25 @@ def register_routes(app: FastAPI, config: Settings) -> None:
             "models": config.model_ids,
         }
 
+    register_account_routes(app, config, current_session_id)
+
     @app.get("/api/conversations")
     async def list_conversations(
         request: Request,
         q: str | None = Query(default=None, max_length=120),
+        archived: bool = Query(default=False),
         session_id: str = Depends(current_session_id),
     ) -> dict[str, Any]:
         search = q.strip() if q and q.strip() else None
         async with request.app.state.pool.acquire() as connection:
             rows = await connection.fetch(
                 """
-                SELECT c.id, c.title, c.updated_at
+                SELECT c.id, c.title, c.updated_at, c.pinned, c.archived, c.project_id,
+                       c.temporary
                 FROM conversations c
                 WHERE c.session_id = $1
+                  AND c.archived = $3
+                  AND c.temporary = FALSE
                   AND (
                     $2::text IS NULL
                     OR c.title ILIKE ('%' || $2 || '%')
@@ -144,32 +171,58 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                 """,
                 session_id,
                 search,
+                archived,
             )
         return {"conversations": [_conversation_summary(row) for row in rows]}
 
     @app.post("/api/conversations")
     async def create_conversation(
         request: Request,
+        body: CreateConversationBody | None = None,
         session_id: str = Depends(current_session_id),
-    ) -> dict[str, str]:
+    ) -> dict[str, Any]:
+        body = body or CreateConversationBody()
         conversation_id = str(uuid4())
         async with request.app.state.pool.acquire() as connection:
             async with connection.transaction():
-                await connection.fetchval(
+                locked_session = await connection.fetchval(
                     "SELECT id FROM sessions WHERE id = $1 FOR UPDATE", session_id
                 )
+                if locked_session is None:
+                    raise HTTPException(status_code=404, detail="Session not found.")
                 count = await connection.fetchval(
-                    "SELECT COUNT(*) FROM conversations WHERE session_id = $1", session_id
+                    """
+                    SELECT COUNT(*) FROM conversations
+                    WHERE session_id = $1
+                      AND (temporary = FALSE OR temporary_expires_at > NOW())
+                    """,
+                    session_id,
                 )
                 if count >= 100:
                     raise HTTPException(status_code=429, detail="Conversation limit reached.")
+                if body.project_id is not None:
+                    project = await connection.fetchval(
+                        "SELECT id FROM projects WHERE id = $1 AND session_id = $2 FOR KEY SHARE",
+                        body.project_id,
+                        session_id,
+                    )
+                    if project is None:
+                        raise HTTPException(status_code=404, detail="Project not found.")
                 row = await connection.fetchrow(
                     """
-                    INSERT INTO conversations(id, session_id) VALUES ($1, $2)
-                    RETURNING id, title, updated_at
+                    INSERT INTO conversations(
+                        id, session_id, project_id, temporary, temporary_expires_at
+                    )
+                    VALUES (
+                        $1, $2, $3, $4,
+                        CASE WHEN $4 THEN NOW() + INTERVAL '24 hours' ELSE NULL END
+                    )
+                    RETURNING id, title, updated_at, pinned, archived, project_id, temporary
                     """,
                     conversation_id,
                     session_id,
+                    body.project_id,
+                    body.temporary,
                 )
         return _conversation_summary(row)
 
@@ -208,23 +261,50 @@ def register_routes(app: FastAPI, config: Settings) -> None:
         }
 
     @app.patch("/api/conversations/{conversation_id}")
-    async def rename_conversation(
+    async def update_conversation(
         conversation_id: str,
-        body: RenameConversationBody,
+        body: UpdateConversationBody,
         request: Request,
         session_id: str = Depends(current_session_id),
-    ) -> dict[str, str]:
+    ) -> dict[str, Any]:
         async with request.app.state.pool.acquire() as connection:
-            row = await connection.fetchrow(
-                """
-                UPDATE conversations SET title = $3, updated_at = NOW()
-                WHERE id = $1 AND session_id = $2
-                RETURNING id, title, updated_at
-                """,
-                conversation_id,
-                session_id,
-                body.title.strip(),
-            )
+            async with connection.transaction():
+                current = await _get_conversation(
+                    connection, conversation_id, session_id, for_update=True
+                )
+                if current is None:
+                    raise HTTPException(status_code=404, detail="Conversation not found.")
+                fields = body.model_fields_set
+                if current["temporary"] and fields.intersection({"pinned", "archived", "project_id"}):
+                    raise HTTPException(status_code=409, detail="Temporary conversations cannot be organized.")
+                project_id = body.project_id if "project_id" in fields else current["project_id"]
+                if project_id is not None and "project_id" in fields:
+                    project = await connection.fetchval(
+                        "SELECT id FROM projects WHERE id = $1 AND session_id = $2 FOR KEY SHARE",
+                        project_id,
+                        session_id,
+                    )
+                    if project is None:
+                        raise HTTPException(status_code=404, detail="Project not found.")
+                archived_value = body.archived if "archived" in fields else current["archived"]
+                pinned_value = False if archived_value else (
+                    body.pinned if "pinned" in fields else current["pinned"]
+                )
+                row = await connection.fetchrow(
+                    """
+                    UPDATE conversations
+                    SET title = $3, pinned = $4, archived = $5, project_id = $6,
+                        updated_at = NOW()
+                    WHERE id = $1 AND session_id = $2
+                    RETURNING id, title, updated_at, pinned, archived, project_id, temporary
+                    """,
+                    conversation_id,
+                    session_id,
+                    body.title if "title" in fields else current["title"],
+                    pinned_value,
+                    archived_value,
+                    project_id,
+                )
         if row is None:
             raise HTTPException(status_code=404, detail="Conversation not found.")
         return _conversation_summary(row)
@@ -237,7 +317,12 @@ def register_routes(app: FastAPI, config: Settings) -> None:
     ) -> Response:
         async with request.app.state.pool.acquire() as connection:
             deleted = await connection.fetchval(
-                "DELETE FROM conversations WHERE id = $1 AND session_id = $2 RETURNING id",
+                """
+                DELETE FROM conversations
+                WHERE id = $1 AND session_id = $2
+                  AND (temporary = FALSE OR temporary_expires_at > NOW())
+                RETURNING id
+                """,
                 conversation_id,
                 session_id,
             )
@@ -264,11 +349,6 @@ def register_routes(app: FastAPI, config: Settings) -> None:
         if requested_model not in config.model_ids:
             raise HTTPException(status_code=422, detail="That model is not available.")
         requested_target = config.target_for(requested_model)
-        if (
-            content is not None
-            and _text_budget_size(content, config) > config.max_context_budget
-        ):
-            raise HTTPException(status_code=413, detail="Message exceeds the model context limit.")
         ip_key = _client_ip_key(request, config)
         body_hash = _request_hash(body, requested_model)
         client_turn_id = str(body.client_turn_id)
@@ -280,17 +360,36 @@ def register_routes(app: FastAPI, config: Settings) -> None:
         serving_target: ModelTarget | None = None
         slot_target: ModelTarget | None = None
         active_history: list[tuple[str, str]] = []
+        preference_context: str | None = None
         user_message_id = new_user_message_id
         regenerate_target: asyncpg.Record | None = None
 
         try:
             async with request.app.state.pool.acquire() as connection:
                 async with connection.transaction():
+                    session = await connection.fetchrow(
+                        "SELECT id, custom_instructions FROM sessions WHERE id = $1 FOR UPDATE",
+                        session_id,
+                    )
+                    if session is None:
+                        raise HTTPException(status_code=404, detail="Session not found.")
                     conversation = await _get_conversation(
                         connection, conversation_id, session_id, for_update=True
                     )
                     if conversation is None:
                         raise HTTPException(status_code=404, detail="Conversation not found.")
+                    if (
+                        config.chat_mode == "live"
+                        and requested_target is not None
+                        and not conversation["temporary"]
+                        and session["custom_instructions"]
+                    ):
+                        preference_context = _preference_context(session["custom_instructions"])
+                    preference_units = (
+                        _text_budget_size(preference_context, config)
+                        if preference_context is not None
+                        else 0
+                    )
 
                     prior = await connection.fetchrow(
                         """
@@ -310,6 +409,21 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                             )
                         duplicate = {"messageId": prior["id"], "status": prior["status"]}
                     else:
+                        message_units = (
+                            _text_budget_size(content, config)
+                            if content is not None and not body.regenerate
+                            else 0
+                        )
+                        if message_units + preference_units > config.max_context_budget:
+                            if preference_context is not None:
+                                raise HTTPException(
+                                    status_code=413,
+                                    detail="Message and custom instructions exceed the model context limit. Shorten the message or custom instructions.",
+                                )
+                            raise HTTPException(
+                                status_code=413,
+                                detail="Message exceeds the model context limit.",
+                            )
                         active_message_id = await connection.fetchval(
                             """
                             SELECT id FROM messages
@@ -366,9 +480,10 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                                         regenerate_target = await connection.fetchrow(
                                             """
                                             SELECT m.id AS message_id, m.turn_id, m.status, m.content,
-                                                   t.user_message_id
+                                                   t.user_message_id, um.content AS current_user_content
                                             FROM messages m
                                             JOIN chat_turns t ON t.id = m.turn_id
+                                            JOIN messages um ON um.id = t.user_message_id
                                             WHERE m.conversation_id = $1 AND m.role = 'assistant'
                                             ORDER BY m.sequence DESC
                                             LIMIT 1
@@ -392,10 +507,19 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                                         assistant_message_id = regenerate_target["message_id"]
                                         user_message_id = regenerate_target["user_message_id"]
                                         current_content = None
+                                        regeneration_prompt_units = _text_budget_size(
+                                            regenerate_target["current_user_content"], config
+                                        )
+                                        if regeneration_prompt_units + preference_units > config.max_context_budget:
+                                            raise HTTPException(
+                                                status_code=413,
+                                                detail="The current message and custom instructions exceed the model context limit. Shorten the custom instructions before regenerating.",
+                                            )
                                         active_history = await _build_history(
                                             connection,
                                             conversation_id,
                                             config,
+                                            reserve_units=preference_units,
                                             exclude_message_id=assistant_message_id,
                                         )
                                     else:
@@ -413,13 +537,14 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                                             connection,
                                             conversation_id,
                                             config,
-                                            reserve_units=_text_budget_size(
-                                                current_content or "", config
-                                            ),
+                                            reserve_units=message_units + preference_units,
                                         )
                                         active_history = _history_with_current(
                                             active_history, current_content
                                         )
+
+                                    if preference_context is not None:
+                                        active_history.insert(0, ("user", preference_context))
 
                                     if requested_target is not None:
                                         estimate = _local_token_estimate(
@@ -541,7 +666,7 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                                                 conversation_id,
                                                 user_message_id,
                                             )
-                                            if prior_user_count == 0:
+                                            if prior_user_count == 0 and not conversation["temporary"]:
                                                 await connection.execute(
                                                     "UPDATE conversations SET title = $2 WHERE id = $1",
                                                     conversation_id,

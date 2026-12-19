@@ -47,7 +47,14 @@ async def run_migrations(pool: asyncpg.Pool, migration_dir: Path) -> None:
                 )
 
         async with connection.transaction():
-            await connection.execute("DELETE FROM sessions WHERE expires_at < NOW()")
-            await connection.execute(
-                "DELETE FROM daily_live_usage WHERE usage_day < (NOW() AT TIME ZONE 'UTC')::date - 7"
-            )
+            await purge_expired_data(connection)
+
+
+async def purge_expired_data(connection: asyncpg.Connection) -> None:
+    await connection.execute(
+        "DELETE FROM conversations WHERE temporary = TRUE AND temporary_expires_at <= NOW()"
+    )
+    await connection.execute("DELETE FROM sessions WHERE expires_at < NOW()")
+    await connection.execute(
+        "DELETE FROM daily_live_usage WHERE usage_day < (NOW() AT TIME ZONE 'UTC')::date - 7"
+    )

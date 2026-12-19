@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 import { api, ApiError, readEventStream } from './api'
+import { appendTextAttachment, LIVE_INPUT_BYTE_LIMIT } from './attachments'
+import { useConversationDrafts } from './useConversationDrafts'
 import { Icon } from './Icon'
 import { Markdown } from './Markdown'
 import type { ConversationSummary, Message, Session, TurnEvent } from './types'
 
 type ThemeChoice = 'dark' | 'light' | 'system'
 type DialogState = { kind: 'rename' | 'delete'; conversation: ConversationSummary } | null
-type ActiveStream = { conversationId: string; assistantId: string; controller: AbortController }
+type ActiveStream = { conversationId: string; assistantId: string; controller: AbortController; terminal: boolean; content: string }
 type TurnError = {
   detail: string
   status?: number
@@ -410,16 +412,18 @@ function TurnErrorNotice({
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null)
+  const sessionReadyRef = useRef(false)
   const [selectedModel, setSelectedModel] = useState(() => localStorage.getItem('luma-model') ?? '')
   const [turnError, setTurnError] = useState<TurnError | null>(null)
   const [sessionError, setSessionError] = useState('')
   const [conversations, setConversations] = useState<ConversationSummary[]>([])
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null)
   const activeIdRef = useRef<string | null>(null)
+  const navigationSequenceRef = useRef(0)
+  const conversationLoadSequenceRef = useRef(0)
   const [messages, setMessages] = useState<Message[]>([])
   const [isLoadingConversation, setIsLoadingConversation] = useState(false)
   const [listError, setListError] = useState('')
-  const [draft, setDraft] = useState('')
   const [isSending, setIsSending] = useState(false)
   const [streamingConversationId, setStreamingConversationId] = useState<string | null>(null)
   const sendingRef = useRef(false)
@@ -442,6 +446,7 @@ export default function App() {
   const [attachedFileName, setAttachedFileName] = useState('')
   const textFileRef = useRef<HTMLInputElement>(null)
   const composerInputRef = useRef<HTMLTextAreaElement>(null)
+  const { draft, setCurrentDraft, setDraftForConversation, activateDraft, getDraftForConversation, restoreDraft, clearConversationDraft } = useConversationDrafts(activeIdRef, composerInputRef)
   const messageScrollRef = useRef<HTMLDivElement>(null)
   const followMessagesRef = useRef(true)
   const searchSequenceRef = useRef(0)
@@ -459,19 +464,22 @@ export default function App() {
   }, [])
 
   const navigate = useCallback((id: string | null, replace = false) => {
+    navigationSequenceRef.current += 1
+    const loadSequence = ++conversationLoadSequenceRef.current
     const target = id ? `/c/${encodeURIComponent(id)}` : '/'
     if (window.location.pathname !== target) {
       if (replace) window.history.replaceState({}, '', target)
       else window.history.pushState({}, '', target)
     }
+    activateDraft(id)
     activeIdRef.current = id
     setActiveConversationId(id)
     setMobileNavOpen(false)
     setOpenPopover(null)
     setSearchOpen(false)
     setSearchQuery('')
-    setDraft('')
     setAttachedFileName('')
+    setTurnError(null)
     if (!id) {
       setMessages([])
       setIsLoadingConversation(false)
@@ -481,10 +489,16 @@ export default function App() {
     setMessages([])
     api.getConversation(id)
       .then((conversation) => {
-        if (activeIdRef.current === id) setMessages(conversation.messages)
+        if (activeIdRef.current === id && conversationLoadSequenceRef.current === loadSequence) {
+          const stream = activeStreamRef.current
+          const messages = conversation.messages.map((message) => message.id === stream?.assistantId && stream.conversationId === id
+            ? { ...message, content: stream.content.length > message.content.length ? stream.content : message.content, status: stream.terminal ? message.status : 'streaming' as const }
+            : message)
+          setMessages(messages)
+        }
       })
       .catch((error: unknown) => {
-        if (activeIdRef.current !== id) return
+        if (activeIdRef.current !== id || conversationLoadSequenceRef.current !== loadSequence) return
         notify(asError(error))
         activeIdRef.current = null
         setActiveConversationId(null)
@@ -492,11 +506,12 @@ export default function App() {
         window.history.replaceState({}, '', '/')
       })
       .finally(() => {
-        if (activeIdRef.current === id) setIsLoadingConversation(false)
+        if (activeIdRef.current === id && conversationLoadSequenceRef.current === loadSequence) setIsLoadingConversation(false)
       })
-  }, [notify])
+  }, [activateDraft, notify])
 
   const refreshConversations = useCallback(async (query = '') => {
+    if (!sessionReadyRef.current) return
     const result = await api.getConversations(query)
     setConversations(sortedConversations(result.conversations))
     setListError('')
@@ -517,6 +532,7 @@ export default function App() {
   useEffect(() => {
     let alive = true
     const routeId = conversationIdFromPath(window.location.pathname)
+    const loadSequence = ++conversationLoadSequenceRef.current
     if (routeId) {
       activeIdRef.current = routeId
       setActiveConversationId(routeId)
@@ -524,42 +540,40 @@ export default function App() {
     }
 
     api.getSession()
-      .then((result) => {
-        if (alive) {
-          setSession(result)
-          const storedModel = localStorage.getItem('luma-model')
-          const availableModels = result.models?.length ? result.models : [result.model]
-          const nextModel = storedModel && availableModels.includes(storedModel) ? storedModel : result.model
-          setSelectedModel(nextModel)
-          localStorage.setItem('luma-model', nextModel)
-        }
+      .then(async (result) => {
+        if (!alive) return
+        sessionReadyRef.current = true
+        setSession(result)
+        const storedModel = localStorage.getItem('luma-model')
+        const availableModels = result.models?.length ? result.models : [result.model]
+        const nextModel = storedModel && availableModels.includes(storedModel) ? storedModel : result.model
+        setSelectedModel(nextModel)
+        localStorage.setItem('luma-model', nextModel)
+
+        const listPromise = api.getConversations()
+          .then((list) => { if (alive) setConversations(sortedConversations(list.conversations)) })
+          .catch((error: unknown) => { if (alive) setListError(asError(error)) })
+        const conversationPromise = routeId && activeIdRef.current === routeId
+          ? api.getConversation(routeId)
+            .then((conversation) => {
+              if (alive && activeIdRef.current === routeId && conversationLoadSequenceRef.current === loadSequence) setMessages(conversation.messages)
+            })
+            .catch((error: unknown) => {
+              if (!alive || activeIdRef.current !== routeId || conversationLoadSequenceRef.current !== loadSequence) return
+              notify(asError(error))
+              activeIdRef.current = null
+              setActiveConversationId(null)
+              window.history.replaceState({}, '', '/')
+            })
+            .finally(() => {
+              if (alive && activeIdRef.current === routeId && conversationLoadSequenceRef.current === loadSequence) setIsLoadingConversation(false)
+            })
+          : Promise.resolve()
+        await Promise.all([listPromise, conversationPromise])
       })
       .catch((error: unknown) => {
         if (alive) setSessionError(asError(error))
       })
-    api.getConversations()
-      .then((result) => {
-        if (alive) setConversations(sortedConversations(result.conversations))
-      })
-      .catch((error: unknown) => {
-        if (alive) setListError(asError(error))
-      })
-    if (routeId) {
-      api.getConversation(routeId)
-        .then((conversation) => {
-          if (alive && activeIdRef.current === routeId) setMessages(conversation.messages)
-        })
-        .catch((error: unknown) => {
-          if (!alive) return
-          notify(asError(error))
-          activeIdRef.current = null
-          setActiveConversationId(null)
-          window.history.replaceState({}, '', '/')
-        })
-        .finally(() => {
-          if (alive && activeIdRef.current === routeId) setIsLoadingConversation(false)
-        })
-    }
 
     const onPopState = () => navigate(conversationIdFromPath(window.location.pathname), true)
     window.addEventListener('popstate', onPopState)
@@ -570,7 +584,7 @@ export default function App() {
   }, [navigate, notify])
 
   useEffect(() => {
-    if (!searchOpen) return
+    if (!searchOpen || !session || !sessionReadyRef.current) return
     const timer = window.setTimeout(() => searchInputRef.current?.focus(), 30)
     return () => window.clearTimeout(timer)
   }, [searchOpen])
@@ -589,7 +603,7 @@ export default function App() {
         })
     }, query ? 240 : 0)
     return () => window.clearTimeout(timer)
-  }, [notify, searchOpen, searchQuery])
+  }, [notify, searchOpen, searchQuery, session])
 
   useEffect(() => {
     if (!openPopover && !dialog && !mobileNavOpen) return
@@ -660,18 +674,27 @@ export default function App() {
     sendingRef.current = true
     setIsSending(true)
     let conversationId = activeIdRef.current
+    const startingConversationId = conversationId
+    const startingNavigationSequence = navigationSequenceRef.current
     let optimisticAssistantId = newId()
     let existingAssistant: Message | undefined
+    let turnController: AbortController | null = null
+    let streamState: ActiveStream | null = null
 
     try {
       if (!conversationId) {
         const created = await api.createConversation()
         conversationId = created.id
         setConversations((current) => sortedConversations([created, ...current.filter((item) => item.id !== created.id)]))
-        activeIdRef.current = conversationId
-        setActiveConversationId(conversationId)
-        window.history.pushState({}, '', `/c/${encodeURIComponent(conversationId)}`)
-        setIsLoadingConversation(false)
+        const mayFocusCreated = activeIdRef.current === startingConversationId
+          && navigationSequenceRef.current === startingNavigationSequence
+        if (mayFocusCreated) {
+          activateDraft(conversationId)
+          activeIdRef.current = conversationId
+          setActiveConversationId(conversationId)
+          window.history.pushState({}, '', `/c/${encodeURIComponent(conversationId)}`)
+          setIsLoadingConversation(false)
+        }
       }
 
       if (regenerate) {
@@ -689,7 +712,9 @@ export default function App() {
       }
 
       const controller = new AbortController()
-      activeStreamRef.current = { conversationId, assistantId: optimisticAssistantId, controller }
+      turnController = controller
+      streamState = { conversationId, assistantId: optimisticAssistantId, controller, terminal: false, content: '' }
+      activeStreamRef.current = streamState
       setStreamingConversationId(conversationId)
       const clientTurnId = newId()
       const result = await api.startTurn(
@@ -703,24 +728,29 @@ export default function App() {
       if (result instanceof Response) {
         let terminal = false
         await readEventStream(result, (event: TurnEvent) => {
+          if (controller.signal.aborted || streamState?.terminal) return
           if (event.type === 'accepted') {
-            activeStreamRef.current = { conversationId: conversationId!, assistantId: event.messageId, controller }
+            if (streamState) streamState.assistantId = event.messageId
             const previousAssistantId = optimisticAssistantId
             setCurrentMessages(conversationId!, (current) => current.map((message) => message.id === previousAssistantId
               ? { ...message, id: event.messageId, model: event.model || selectedModel || session?.model }
               : message))
-            setAttachedFileName('')
+            if (activeIdRef.current === conversationId) setAttachedFileName('')
             optimisticAssistantId = event.messageId
           } else if (event.type === 'delta') {
+            if (streamState) streamState.content += event.text
             setCurrentMessages(conversationId!, (current) => current.map((message) => message.id === optimisticAssistantId
               ? { ...message, content: message.content + event.text, status: 'streaming', model: event.model || message.model }
               : message))
           } else if (event.type === 'completed' || event.type === 'stopped') {
             terminal = true
+            if (streamState) streamState.terminal = true
             updateAssistant(conversationId!, optimisticAssistantId, (message) => ({ ...message, status: event.type, model: event.model || message.model }))
           } else if (event.type === 'failed') {
             terminal = true
-            if (event.scope || event.retryAfterSeconds) {
+            if (streamState) streamState.terminal = true
+            if (!regenerate) restoreDraft(conversationId, content)
+            if ((event.scope || event.retryAfterSeconds) && activeIdRef.current === conversationId) {
               setTurnError({
                 detail: event.detail,
                 status: 429,
@@ -738,6 +768,8 @@ export default function App() {
           }
         })
         if (!terminal && !controller.signal.aborted) {
+          if (streamState) streamState.terminal = true
+          if (!regenerate) restoreDraft(conversationId, content)
           updateAssistant(conversationId, optimisticAssistantId, (message) => ({
             ...message,
             content: message.content || 'The response ended before it was complete. Please try again.',
@@ -746,6 +778,7 @@ export default function App() {
           notify('The response ended before it was complete. Please try again.')
         }
       } else {
+        if (streamState) streamState.terminal = true
         const previousAssistantId = optimisticAssistantId
         optimisticAssistantId = result.messageId
         setAttachedFileName('')
@@ -771,15 +804,13 @@ export default function App() {
         })
       }
     } catch (error) {
-      if (activeStreamRef.current?.controller.signal.aborted) {
+      if (turnController?.signal.aborted) {
+        if (streamState) streamState.terminal = true
         updateAssistant(conversationId ?? '', optimisticAssistantId, (message) => ({ ...message, status: 'stopped' }))
       } else {
         const detail = asError(error)
-        if (error instanceof ApiError && [400, 413, 422, 429, 503].includes(error.status) && !regenerate) {
-          setDraft((current) => current || content)
-          if (composerInputRef.current) composerInputRef.current.style.height = '0px'
-        }
-        if (error instanceof ApiError && [413, 429, 503].includes(error.status)) {
+        if (!regenerate) restoreDraft(conversationId ?? startingConversationId, content)
+        if (error instanceof ApiError && [413, 429, 503].includes(error.status) && activeIdRef.current === (conversationId ?? startingConversationId)) {
           setTurnError({
             detail,
             status: error.status,
@@ -796,10 +827,11 @@ export default function App() {
         notify(detail)
       }
     } finally {
-      if (conversationId) {
+      if (conversationId && activeIdRef.current === conversationId) {
+        const loadSequence = ++conversationLoadSequenceRef.current
         try {
           const conversation = await api.getConversation(conversationId)
-          if (activeIdRef.current === conversationId) setMessages(conversation.messages)
+          if (activeIdRef.current === conversationId && conversationLoadSequenceRef.current === loadSequence) setMessages(conversation.messages)
         } catch {
           // Keep the response already rendered in the current view.
         }
@@ -809,17 +841,19 @@ export default function App() {
       } catch {
         // Keep the current sidebar contents if a refresh fails.
       }
-      activeStreamRef.current = null
-      setStreamingConversationId(null)
+      if (activeStreamRef.current === streamState) {
+        activeStreamRef.current = null
+        setStreamingConversationId(null)
+      }
       sendingRef.current = false
       setIsSending(false)
     }
-  }, [messages, notify, refreshConversations, selectedModel, session?.model, setCurrentMessages, updateAssistant])
+  }, [activateDraft, messages, notify, refreshConversations, restoreDraft, selectedModel, session?.model, setCurrentMessages, updateAssistant])
 
   const onSubmitDraft = () => {
     const content = draft.trim()
     if (!content || sendingRef.current) return
-    setDraft('')
+    setCurrentDraft('')
     setTurnError(null)
     if (composerInputRef.current) composerInputRef.current.style.height = '0px'
     void sendTurn(content, false)
@@ -827,18 +861,31 @@ export default function App() {
 
   const stopTurn = useCallback(async () => {
     const stream = activeStreamRef.current
-    if (!stream) return
+    if (!stream || stream.terminal) return
     try {
       await api.stopConversation(stream.conversationId)
+      if (activeStreamRef.current !== stream || stream.terminal) return
+      stream.terminal = true
       stream.controller.abort()
       updateAssistant(stream.conversationId, stream.assistantId, (message) => ({ ...message, status: 'stopped' }))
+      try {
+        const conversation = await api.getConversation(stream.conversationId)
+        const savedAssistant = conversation.messages.find((message) => message.id === stream.assistantId)
+        if (savedAssistant && savedAssistant.status !== 'streaming') {
+          setCurrentMessages(stream.conversationId, (current) => current.map((message) => message.id === savedAssistant.id ? savedAssistant : message))
+        }
+      } catch {
+        // Keep the stop state accepted by the API if refresh is unavailable.
+      }
     } catch (error) {
       notify(asError(error))
     }
-  }, [notify, updateAssistant])
+  }, [notify, setCurrentMessages, updateAssistant])
 
   const chooseSuggestion = (prompt: string) => {
     if (sendingRef.current) return
+    setCurrentDraft('')
+    setAttachedFileName('')
     void sendTurn(prompt, false)
   }
 
@@ -875,6 +922,7 @@ export default function App() {
       setDialog(null)
       setOpenPopover(null)
       if (activeIdRef.current === id) navigate(null)
+      clearConversationDraft(id)
       notify('Conversation deleted.')
     } catch (error) {
       notify(asError(error))
@@ -927,9 +975,10 @@ export default function App() {
       recognition.continuous = false
       recognition.interimResults = false
       recognition.lang = navigator.language || 'en-US'
+      const recordingConversationId = activeIdRef.current
       recognition.onresult = (event) => {
         const transcript = event.results[0]?.[0]?.transcript
-        if (transcript) setDraft((current) => `${current}${current.trim() ? ' ' : ''}${transcript}`)
+        if (transcript) setDraftForConversation(recordingConversationId, (current) => `${current}${current.trim() ? ' ' : ''}${transcript}`)
       }
       recognition.onerror = () => {
         setIsListening(false)
@@ -950,6 +999,7 @@ export default function App() {
   }
 
   const onTextFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const targetConversationId = activeIdRef.current
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
@@ -964,13 +1014,21 @@ export default function App() {
     }
     try {
       const text = await file.text()
-      if (text.length > 3500) {
+      const currentDraft = getDraftForConversation(targetConversationId)
+      const attachment = appendTextAttachment(currentDraft, file.name, text)
+      if (session?.mode === 'live' && attachment.utf8Bytes > LIVE_INPUT_BYTE_LIMIT) {
+        notify(`${file.name} and your current draft exceed the 3,500-byte live input limit, including the file label. Shorten the excerpt or draft.`)
+        return
+      }
+      if (session?.mode !== 'live' && text.length > 3500) {
         notify(`${file.name} has more than 3,500 characters. Choose a shorter excerpt to stay within the message limit.`)
         return
       }
-      setDraft((current) => `${current}${current.trim() ? '\n\n' : ''}[Attached file: ${file.name}]\n${text}`)
-      setAttachedFileName(file.name)
-      composerInputRef.current?.focus()
+      setDraftForConversation(targetConversationId, attachment.content)
+      if (activeIdRef.current === targetConversationId) {
+        setAttachedFileName(file.name)
+        composerInputRef.current?.focus()
+      }
       notify(`${file.name} added to your message.`)
     } catch {
       notify('That file could not be read. Try a different text file.')
@@ -980,7 +1038,31 @@ export default function App() {
   const retrySession = () => {
     setSessionError('')
     api.getSession()
-      .then(setSession)
+      .then((result) => {
+        sessionReadyRef.current = true
+        setSession(result)
+        const availableModels = result.models?.length ? result.models : [result.model]
+        const savedModel = localStorage.getItem('luma-model')
+        const model = savedModel && availableModels.includes(savedModel) ? savedModel : result.model
+        setSelectedModel(model)
+        localStorage.setItem('luma-model', model)
+        void refreshConversations().catch((error: unknown) => setListError(asError(error)))
+        const routeId = activeIdRef.current
+        if (routeId) {
+          const loadSequence = ++conversationLoadSequenceRef.current
+          setIsLoadingConversation(true)
+          void api.getConversation(routeId)
+            .then((conversation) => {
+              if (activeIdRef.current === routeId && conversationLoadSequenceRef.current === loadSequence) setMessages(conversation.messages)
+            })
+            .catch((error: unknown) => {
+              if (activeIdRef.current === routeId && conversationLoadSequenceRef.current === loadSequence) notify(asError(error))
+            })
+            .finally(() => {
+              if (activeIdRef.current === routeId && conversationLoadSequenceRef.current === loadSequence) setIsLoadingConversation(false)
+            })
+        }
+      })
       .catch((error: unknown) => setSessionError(asError(error)))
   }
 
@@ -1186,12 +1268,12 @@ export default function App() {
             <div className="conversation-composer-wrap">
               {turnError && <TurnErrorNotice error={turnError} currentModel={currentModel} alternativeModel={alternateModel} onSwitchModel={chooseModel} onDismiss={() => setTurnError(null)} />}
               {attachedFileName && <div className="attachment-chip"><Icon name="file" size={14} /> {attachedFileName}<button type="button" aria-label="Remove attached file" onClick={() => {
-                setDraft((current) => removeAttachedFileSection(current, attachedFileName))
+                setCurrentDraft((current) => removeAttachedFileSection(current, attachedFileName))
                 setAttachedFileName('')
               }}><Icon name="close" size={14} /></button></div>}
               <Composer
                 value={draft}
-                onChange={setDraft}
+                onChange={setCurrentDraft}
                 onSubmit={onSubmitDraft}
                 onStop={() => void stopTurn()}
                 isSending={isSending}
@@ -1222,12 +1304,12 @@ export default function App() {
               <div className="home-composer">
                 {turnError && <TurnErrorNotice error={turnError} currentModel={currentModel} alternativeModel={alternateModel} onSwitchModel={chooseModel} onDismiss={() => setTurnError(null)} />}
                 {attachedFileName && <div className="attachment-chip"><Icon name="file" size={14} /> {attachedFileName}<button type="button" aria-label="Remove attached file" onClick={() => {
-                  setDraft((current) => removeAttachedFileSection(current, attachedFileName))
+                  setCurrentDraft((current) => removeAttachedFileSection(current, attachedFileName))
                   setAttachedFileName('')
                 }}><Icon name="close" size={14} /></button></div>}
                 <Composer
                   value={draft}
-                  onChange={setDraft}
+                  onChange={setCurrentDraft}
                   onSubmit={onSubmitDraft}
                   onStop={() => void stopTurn()}
                   isSending={isSending}

@@ -116,12 +116,15 @@ export async function readEventStream(
   const decoder = new TextDecoder()
   let buffer = ''
   let dataLines: string[] = []
+  let terminalEventReceived = false
 
   const dispatch = () => {
     if (dataLines.length === 0) return
     const data = dataLines.join('\n')
     dataLines = []
-    onEvent(JSON.parse(data) as TurnEvent)
+    const event = JSON.parse(data) as TurnEvent
+    onEvent(event)
+    terminalEventReceived = event.type === 'completed' || event.type === 'stopped' || event.type === 'failed'
   }
 
   const consumeLine = (line: string) => {
@@ -140,6 +143,10 @@ export async function readEventStream(
     while (newline !== -1) {
       consumeLine(buffer.slice(0, newline).replace(/\r$/, ''))
       buffer = buffer.slice(newline + 1)
+      if (terminalEventReceived) {
+        await reader.cancel().catch(() => {})
+        return
+      }
       newline = buffer.indexOf('\n')
     }
     if (done) break

@@ -4,14 +4,30 @@ import { resolve } from 'node:path'
 
 type LimitMode = 'none' | 'model' | 'global' | 'payload'
 
-async function installMockApi(page: Page, options: { limit?: LimitMode; delayedStream?: boolean } = {}) {
-  await page.addInitScript(({ limit, delayedStream }) => {
+async function installMockApi(page: Page, options: {
+  limit?: LimitMode
+  delayedStream?: boolean
+  createDelayMs?: number
+  limitDelayMs?: number
+  stopDelayMs?: number
+  sessionDelayMs?: number
+  sseModelLimit?: boolean
+  hangAfterTerminal?: boolean
+  seedConversations?: boolean
+} = {}) {
+  await page.addInitScript(({ limit, delayedStream, createDelayMs, limitDelayMs, stopDelayMs, sessionDelayMs, sseModelLimit, hangAfterTerminal, seedConversations }) => {
     const config = {
       mode: 'live',
       model: 'Qwen3-1.7B',
       models: ['Qwen3-1.7B', 'Qwen3-0.6B'],
       limit,
       delayedStream,
+      createDelayMs,
+      limitDelayMs,
+      stopDelayMs,
+      sessionDelayMs,
+      sseModelLimit,
+      hangAfterTerminal,
     }
     const state: {
       turnRequests: Array<Record<string, unknown>>
@@ -19,12 +35,24 @@ async function installMockApi(page: Page, options: { limit?: LimitMode; delayedS
       messages: Array<Record<string, unknown>>
       currentId: string | null
       assistantCount: number
+      prematureRequests: number
+      stopCompleted: boolean
     } = {
       turnRequests: [],
       conversations: [],
       messages: [],
       currentId: null,
       assistantCount: 0,
+      prematureRequests: 0,
+      stopCompleted: false,
+    }
+    let sessionReady = false
+    if (seedConversations) {
+      const updatedAt = new Date().toISOString()
+      state.conversations = [
+        { id: 'existing-a', title: 'Chat A', updatedAt },
+        { id: 'existing-b', title: 'Chat B', updatedAt },
+      ]
     }
     Object.defineProperty(window, '__lumaMock', { value: state, configurable: false })
     const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
@@ -40,12 +68,21 @@ async function installMockApi(page: Page, options: { limit?: LimitMode; delayedS
       if (!url.pathname.startsWith('/api/')) return nativeFetch(input, init)
 
       const method = (init?.method ?? 'GET').toUpperCase()
-      if (url.pathname === '/api/session' && method === 'GET') return jsonResponse(config)
+      if (url.pathname === '/api/session' && method === 'GET') {
+        if (sessionDelayMs) await wait(sessionDelayMs)
+        sessionReady = true
+        return jsonResponse(config)
+      }
+      if (url.pathname.startsWith('/api/conversations') && !sessionReady) {
+        state.prematureRequests += 1
+        return jsonResponse({ detail: 'Session cookie has not been initialized.' }, 401)
+      }
       if (url.pathname === '/api/conversations' && method === 'GET') {
         const query = (url.searchParams.get('q') ?? '').toLowerCase()
         return jsonResponse({ conversations: state.conversations.filter((item) => item.title.toLowerCase().includes(query)) })
       }
       if (url.pathname === '/api/conversations' && method === 'POST') {
+        if (createDelayMs) await wait(createDelayMs)
         const id = 'conversation-1'
         const conversation = { id, title: 'New conversation', updatedAt: new Date().toISOString() }
         state.currentId = id
@@ -71,8 +108,10 @@ async function installMockApi(page: Page, options: { limit?: LimitMode; delayedS
         return new Response(null, { status: 204 })
       }
       if (url.pathname.endsWith('/stop') && method === 'POST') {
+        if (stopDelayMs) await wait(stopDelayMs)
         const latestAssistant = [...state.messages].reverse().find((message) => message.role === 'assistant')
-        if (latestAssistant) latestAssistant.status = 'stopped'
+        if (latestAssistant?.status === 'streaming') latestAssistant.status = 'stopped'
+        state.stopCompleted = true
         return new Response(null, { status: 204 })
       }
       if (url.pathname.endsWith('/turns') && method === 'POST') {
@@ -80,6 +119,7 @@ async function installMockApi(page: Page, options: { limit?: LimitMode; delayedS
         state.turnRequests.push(body)
         const limitAlreadyUsed = state.turnRequests.length > 1
         if ((config.limit === 'model' && !limitAlreadyUsed) || config.limit === 'global' || config.limit === 'payload') {
+          if (limitDelayMs) await wait(limitDelayMs)
           const model = typeof body.model === 'string' ? body.model : config.model
           const isGlobal = config.limit === 'global'
           const isPayload = config.limit === 'payload'
@@ -118,6 +158,12 @@ async function installMockApi(page: Page, options: { limit?: LimitMode; delayedS
           start(controller) {
             void (async () => {
               emit(controller, { type: 'accepted', messageId: assistantId, model: body.model })
+              if (sseModelLimit) {
+                assistant.status = 'failed'
+                emit(controller, { type: 'failed', detail: 'The selected model is temporarily limited.', scope: 'model', retryAfterSeconds: 24, model: body.model })
+                if (!hangAfterTerminal) controller.close()
+                return
+              }
               if (delayedStream) await wait(260)
               if (cancelled) return
               assistant.content = 'A useful answer'
@@ -138,10 +184,20 @@ async function installMockApi(page: Page, options: { limit?: LimitMode; delayedS
 
       return jsonResponse({ detail: 'Unmocked API route.' }, 404)
     }
-  }, { limit: options.limit ?? 'none', delayedStream: options.delayedStream ?? false })
+  }, {
+    limit: options.limit ?? 'none',
+    delayedStream: options.delayedStream ?? false,
+    createDelayMs: options.createDelayMs ?? 0,
+    limitDelayMs: options.limitDelayMs ?? 0,
+    stopDelayMs: options.stopDelayMs ?? 0,
+    sessionDelayMs: options.sessionDelayMs ?? 0,
+    sseModelLimit: options.sseModelLimit ?? false,
+    hangAfterTerminal: options.hangAfterTerminal ?? false,
+    seedConversations: options.seedConversations ?? false,
+  })
 }
 
-async function mockPage(page: Page, options: { limit?: LimitMode; delayedStream?: boolean } = {}) {
+async function mockPage(page: Page, options: Parameters<typeof installMockApi>[1] = {}) {
   await installMockApi(page, options)
   await page.goto('/')
   await expect(page.getByTestId('new-chat')).toBeVisible()
@@ -253,7 +309,7 @@ test('a 413 response restores the draft and oversized text attachments explain t
     mimeType: 'text/plain',
     buffer: Buffer.from('x'.repeat(3_600)),
   })
-  await expect(page.getByRole('status')).toContainText('more than 3,500 characters')
+  await expect(page.getByRole('status')).toContainText('3,500-byte live input limit')
   expect(await turnRequests(page)).toHaveLength(1)
 })
 
@@ -272,4 +328,83 @@ test('streamed text appears before completion and Stop ends the response', async
   await page.getByRole('radio', { name: /Qwen3-0.6B/ }).click()
   await expect(page.getByTestId('model-selector')).toContainText('Qwen3-0.6B')
   expect(await turnRequests(page)).toHaveLength(1)
+})
+
+test('session initializes before any history request can race its cookie', async ({ page }) => {
+  await mockPage(page, { sessionDelayMs: 300 })
+  await page.waitForTimeout(40)
+  const prematureRequests = await page.evaluate(() => (window as unknown as { __lumaMock: { prematureRequests: number } }).__lumaMock.prematureRequests)
+  expect(prematureRequests).toBe(0)
+})
+
+test('a delayed new-chat request does not hijack a conversation opened in the meantime', async ({ page }) => {
+  await mockPage(page, { createDelayMs: 500, seedConversations: true })
+  await page.getByTestId('composer-input').fill('Keep me in the chat I choose.')
+  await page.getByTestId('send-button').click()
+  await page.getByTestId('conversation-item').filter({ hasText: 'Chat A' }).getByRole('button').first().click()
+  await expect(page).toHaveURL(/\/c\/existing-a$/)
+  await expect(page.getByTestId('composer-input')).toBeVisible()
+  await expect(page.getByTestId('stop-button')).toBeHidden({ timeout: 10000 })
+  await expect(page).toHaveURL(/\/c\/existing-a$/)
+})
+
+test('an error restores its draft to the originating chat only', async ({ page }) => {
+  await mockPage(page, { limit: 'model', limitDelayMs: 500, seedConversations: true })
+  const promptA = 'This draft belongs to chat A.'
+  const draftB = 'A separate draft for chat B.'
+  await page.getByTestId('conversation-item').filter({ hasText: 'Chat A' }).getByRole('button').first().click()
+  await page.getByTestId('composer-input').fill(promptA)
+  await page.getByTestId('send-button').click()
+  await page.getByTestId('user-message').waitFor({ state: 'visible' })
+  await page.getByTestId('conversation-item').filter({ hasText: 'Chat B' }).getByRole('button').first().click()
+  await page.getByTestId('composer-input').fill(draftB)
+  await expect(page.getByTestId('stop-button')).toBeHidden({ timeout: 10000 })
+  await expect(page.getByTestId('composer-input')).toHaveValue(draftB)
+  await expect(page.getByTestId('turn-limit-error')).toHaveCount(0)
+
+  await page.getByTestId('conversation-item').filter({ hasText: 'Chat A' }).getByRole('button').first().click()
+  await expect(page.getByTestId('composer-input')).toHaveValue(promptA)
+  await page.getByTestId('conversation-item').filter({ hasText: 'Chat B' }).getByRole('button').first().click()
+  await expect(page.getByTestId('composer-input')).toHaveValue(draftB)
+  await expect(page.getByTestId('turn-limit-error')).toHaveCount(0)
+})
+
+test('an SSE model-limit failure restores the prompt without retrying', async ({ page }) => {
+  await mockPage(page, { sseModelLimit: true, hangAfterTerminal: true })
+  const prompt = 'Keep this prompt if the stream is limited.'
+  await page.getByTestId('composer-input').fill(prompt)
+  await page.getByTestId('send-button').click()
+  await expect(page.getByTestId('turn-limit-error')).toContainText('temporarily limited')
+  await expect(page.getByTestId('composer-input')).toHaveValue(prompt)
+  await expect(page.getByTestId('stop-button')).toBeHidden()
+  expect(await turnRequests(page)).toHaveLength(1)
+  await page.getByTestId('switch-model').click()
+  expect(await turnRequests(page)).toHaveLength(1)
+  await expect(page.getByTestId('composer-input')).toHaveValue(prompt)
+})
+
+test('a late stop response cannot overwrite a completed stream', async ({ page }) => {
+  await mockPage(page, { delayedStream: true, stopDelayMs: 1400 })
+  await page.getByTestId('composer-input').fill('Let this response finish while stop is pending.')
+  await page.getByTestId('send-button').click()
+  const answer = page.getByTestId('assistant-message').last()
+  await expect(answer).toContainText('A useful answer')
+  await page.getByTestId('stop-button').click()
+  await expect(answer).toContainText('one more detail', { timeout: 5000 })
+  await page.waitForFunction(() => (window as unknown as { __lumaMock: { stopCompleted: boolean } }).__lumaMock.stopCompleted)
+  await expect(answer).not.toContainText('Response stopped')
+  await expect(answer.getByTestId('regenerate-button')).toBeVisible()
+})
+
+test('live attachment guard measures the assembled UTF-8 payload including its label', async ({ page }) => {
+  await mockPage(page)
+  await page.getByTestId('composer-input').fill('Existing Thai context: เมืองไทย')
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'thai-notes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('ก'.repeat(1200)),
+  })
+  await expect(page.getByRole('status')).toContainText('3,500-byte live input limit')
+  await expect(page.getByTestId('composer-input')).toHaveValue('Existing Thai context: เมืองไทย')
+  expect(await turnRequests(page)).toHaveLength(0)
 })

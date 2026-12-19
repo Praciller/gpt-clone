@@ -225,6 +225,12 @@ def test_account_workspace_syncs_devices_and_preserves_guest(auth_settings: Sett
         )
         assert updated_profile.status_code == 200
         assert owner.get("/api/profile", headers=owner_header).headers.get("set-cookie") is None
+        updated_preferences = owner.patch(
+            "/api/preferences",
+            json={"theme": "light", "voiceInputEnabled": False},
+            headers=owner_header,
+        )
+        assert updated_preferences.status_code == 200
         account_chat = owner.post(
             "/api/conversations", json={}, headers=owner_header
         ).json()
@@ -256,6 +262,10 @@ def test_account_workspace_syncs_devices_and_preserves_guest(auth_settings: Sett
         assert device.get(
             f"/api/conversations/{account_chat['id']}", headers=owner_header
         ).status_code == 200
+        device_preferences = device.get("/api/preferences", headers=owner_header)
+        assert device_preferences.status_code == 200
+        assert device_preferences.json()["theme"] == "light"
+        assert device_preferences.json()["voiceInputEnabled"] is False
 
         logged_out = owner.post("/api/auth/logout", json={})
         assert logged_out.status_code == 204
@@ -279,6 +289,19 @@ def test_account_workspace_syncs_devices_and_preserves_guest(auth_settings: Sett
         assert device.get(
             f"/api/conversations/{account_chat['id']}", headers=owner_header
         ).status_code == 200
+
+        other_account_client = TestClient(create_app(auth_settings))
+        with other_account_client:
+            other_credentials = _password_body()
+            assert other_account_client.post(
+                "/api/auth/register", json=other_credentials
+            ).status_code == 204
+            other_account_id = other_account_client.get("/api/auth").json()["user"]["id"]
+            assert other_account_id != account_id
+            assert other_account_client.get(
+                f"/api/conversations/{account_chat['id']}",
+                headers={"X-Workspace": other_account_id},
+            ).status_code == 404
 
         account_session = _db_fetchrow(
             auth_settings,
@@ -349,6 +372,18 @@ def test_argon2_generic_failures_and_device_logout_revocation(auth_client, auth_
 
 def test_preferences_defaults_partial_patch_and_validation(auth_client, auth_settings: Settings):
     assert auth_client.get("/api/preferences").status_code == 401
+    assert auth_client.post(
+        "/api/auth/register",
+        json={"email": "not-an-email", "password": "correct-horse-battery"},
+    ).status_code == 422
+    assert auth_client.post(
+        "/api/auth/register",
+        json={"email": f"short-{uuid4().hex}@example.com", "password": "short-pass"},
+    ).status_code == 422
+    assert auth_client.post(
+        "/api/auth/register",
+        json={"email": f"long-{uuid4().hex}@example.com", "password": "x" * 129},
+    ).status_code == 422
     credentials = _password_body()
     assert auth_client.post("/api/auth/register", json=credentials).status_code == 204
     user = auth_client.get("/api/auth").json()["user"]

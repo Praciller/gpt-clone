@@ -1,6 +1,6 @@
-# Luma API
+# GPT API
 
-The FastAPI service stores anonymous browser sessions, conversations, messages, regeneration revisions, and live usage counters in PostgreSQL. SQL migrations run once at startup under a PostgreSQL advisory lock. The service listens on port `8000` and exposes a database-aware `GET /health` endpoint.
+The FastAPI service stores guest sessions, account workspaces, conversations, messages, regeneration revisions, and live usage counters in PostgreSQL. SQL migrations run once at startup under a PostgreSQL advisory lock. The service listens on port `8000` and exposes a database-aware `GET /health` endpoint.
 
 ## Run locally
 
@@ -18,7 +18,7 @@ Tests use a real PostgreSQL database. They require `TEST_DATABASE_URL` and refus
 
 ## Model configuration
 
-`CHAT_MODE=demo` is the default. It returns `Luma Demo` in the model list and provides local examples for name memory, Markdown comparisons, code, and English/Thai prompts.
+`CHAT_MODE=demo` is the default. It returns `GPT Demo` in the model list and provides local examples for name memory, Markdown comparisons, code, and English/Thai prompts.
 
 Set `CHAT_MODE=live` to enable model calls. The default hosted provider uses the OpenAI Responses API with `AI_MODEL=gpt-6-luna` and requires `OPENAI_API_KEY` or `OPENAI_API_KEY_FILE`. OpenAI-compatible chat completions are also supported through `AI_PROVIDER=groq`, `gemini`, or `custom`; use `AI_BASE_URL`, `AI_MODEL`, and `AI_API_STYLE` to set the server-owned route.
 
@@ -45,7 +45,7 @@ Live request reservations are atomic in PostgreSQL and charged to the selected m
 
 Local models use a 3,500-byte history budget, a 256-token output cap, one active request per model, and two active local requests in total. This fits within a 4,096-token context even for multibyte prompts such as Thai. Session burst limits default to 8 requests/minute and 300 requests/day in live mode.
 
-The anonymous session cookie is random, HttpOnly, SameSite=Lax, and only its SHA-256 digest is stored. Conversation reads and writes always check the owning session. Configure `COOKIE_SECURE=true` behind HTTPS. Set `APP_ORIGIN` in production; when `TRUST_PROXY_HEADERS=true`, the reverse proxy must overwrite `X-Forwarded-For` with the browser peer address. The API stores only a hash of that address for quotas.
+The guest session cookie is random, HttpOnly, SameSite=Lax, and only its SHA-256 digest is stored. Conversation reads and writes always check the owning workspace. Configure `COOKIE_SECURE=true` behind HTTPS. Set `APP_ORIGIN` in production; when `TRUST_PROXY_HEADERS=true`, the reverse proxy must overwrite `X-Forwarded-For` with the browser peer address. The API stores only a hash of that address for quotas and sign-in throttling.
 
 Quota and concurrency errors use JSON `{ "detail", "scope", "retryAfterSeconds", "model" }` and a `Retry-After` header. `scope: "model"` can be resolved by explicitly selecting an available model; `scope: "global"` applies across models.
 
@@ -59,4 +59,18 @@ Create a temporary chat with `POST /api/conversations` and `{ "temporary": true 
 
 `GET /api/usage` reports the next UTC daily reset and the current session's per-model live request and reserved-token totals; demo mode returns an empty `models` array. `GET /api/export` streams the current profile, projects, and non-temporary chats, including archived chats and their messages. The export is capped at 5 MiB, 100 conversations, 10,000 messages, and 100,000 bytes per message; when a bound is reached, it ends with `"truncated": true`. The export does not include session tokens, provider credentials, IP quota keys, usage internals, or turn revisions.
 
-`DELETE /api/session` returns `204`, removes the session and its owned data, and clears the session cookie. It returns `409` while a response is active so a generation cannot race with deletion. All `/api/` responses, including streamed exports and chat events, use `Cache-Control: no-store`.
+`DELETE /api/session` returns `204`, removes a guest session and its owned data, and clears the guest cookie. It returns `409` while a response is active so a generation cannot race with deletion; it also rejects account workspaces with `409`. All `/api/` responses, including profile, preferences, export, and chat streams, use `Cache-Control: no-store`.
+
+## Sign-in and account preferences
+
+Guests continue to use the existing guest cookie and workspace. Email registration and Google sign-in create an independent account workspace; they never adopt or merge guest chats. Signing out revokes the current device's auth cookie and leaves the separate guest cookie and data available in that browser. Other devices stay signed in. Account workspaces have no idle expiry; guest sessions retain their existing expiry behavior.
+
+`GET /api/auth` returns `{ "user": null | { "id", "email", "provider" }, "googleClientId", "googleNonce" }`. Register and sign in with `POST /api/auth/register` or `/api/auth/login` and `{ "email", "password" }`; passwords must be 12–128 characters. `POST /api/auth/google` accepts a Google Identity Services credential. `POST /api/auth/logout` accepts `{}`. Successful auth mutations return `204` and set or clear the account auth cookie. An invalid email shape returns `422`; invalid login returns the same `401` for unknown email and wrong password; a duplicate email-provider registration returns `409`; configured sign-in throttling returns `429` with `Retry-After`. Registration, password login, and Google login use separate PostgreSQL budgets of eight attempts per email/IP scope per hour; successful registrations count toward that registration budget. No verification email, password reset, or email sending is provided.
+
+Set optional `GOOGLE_CLIENT_ID` in the API environment to enable Google sign-in. `GET /api/auth` then returns a short-lived nonce and sets its HttpOnly cookie. The backend verifies the signed ID token, audience, issuer, expiration, verified-email claim, subject, and one-use nonce. Google accounts are identified by Google subject, not email; an email/password account with the same address stays separate.
+
+The auth cookie is HttpOnly, SameSite=Lax, and Secure when `COOKIE_SECURE=true`; PostgreSQL stores only its SHA-256 hash. Normal API requests do not refresh that cookie. `X-Workspace` is an optional `guest` or account ID header for clients that need stale-tab protection; a mismatch returns `409` and asks the tab to reload. Missing headers remain compatible with older clients. `GET /api/session` keeps its existing shape and can bootstrap the active workspace.
+
+`GET /api/preferences` and partial `PATCH /api/preferences` require a signed-in account. The fields are `theme`, `model`, `voiceInputEnabled`, `readAloudEnabled`, `voiceName`, and `voiceRate`; defaults are `dark`, empty model, `true`, `false`, empty voice name, and `1.0`. Voice rate is limited to `0.75–1.25`. These preferences are shared across devices in the account workspace. `/api/profile` remains scoped to the active workspace.
+
+Migration 003 preserves old rows as guest workspaces and adds account tables. A pre-003 API cannot resolve account workspaces from guest cookies, and the infinite expiry prevents old session cleanup from removing them. Keep migration 003 and account rows during an application rollback. A rollback to code predating migration 002 must also follow the temporary-chat caveat in ADR 0002.

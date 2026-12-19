@@ -86,7 +86,7 @@ The Playwright flow creates a conversation, sends a Thai prompt through the UI, 
 - Local demo load: 20 synthetic sessions × 2 turns, 40/40 completed; p95 time to first text 0.252 s and p95 full-turn time 0.451 s on Docker Desktop (16 logical CPUs, 16 GB Docker memory). This measures the deterministic demo provider, not model inference.
 - Public live smoke on 2026-12-19: one turn per model on the 6-vCPU/8-GB VM. Qwen3-1.7B reached first text in 2.221 s and completed in 56.484 s; Qwen3-0.6B reached first text in 1.098 s and completed in 9.980 s. Both responses were persisted, and an independent session could not read the first session's conversation. These single samples are not a capacity benchmark.
 
-To refresh the README screenshot from the browser test, set `SCREENSHOT_PATH=docs/screenshots/luma-chat.png` for one Playwright run. Keep test prompts synthetic and check the screenshot before sharing it.
+Normal Playwright runs do not write curated screenshots. To refresh the README chat image, set `SCREENSHOT_PATH=docs/screenshots/luma-chat.png` for a run. To refresh the history and viewport images, set `UPDATE_SCREENSHOTS=1`. Keep test prompts synthetic and inspect generated images before sharing them.
 
 ## Operations
 

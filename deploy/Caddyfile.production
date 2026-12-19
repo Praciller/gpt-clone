@@ -1,0 +1,17 @@
+{$APP_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=300"
+		X-Content-Type-Options nosniff
+		Referrer-Policy same-origin
+		X-Frame-Options DENY
+	}
+
+	@api path /api/*
+	reverse_proxy @api web:80 {
+		flush_interval -1
+	}
+
+	reverse_proxy web:80
+}

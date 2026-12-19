@@ -1,0 +1,111 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-chatgpt}
+      POSTGRES_USER: ${POSTGRES_USER:-chatgpt}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-dev-only}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - database
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  db-test:
+    image: postgres:17-alpine
+    profiles: [test]
+    environment:
+      POSTGRES_DB: chatgpt_test
+      POSTGRES_USER: ${POSTGRES_USER:-chatgpt}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-dev-only}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    networks:
+      - test_database
+
+  backend-test:
+    profiles: [test]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: test
+    environment:
+      TEST_DATABASE_URL: postgresql://${POSTGRES_USER:-chatgpt}:${POSTGRES_PASSWORD:-local-dev-only}@db-test:5432/chatgpt_test
+      CHAT_MODE: demo
+    depends_on:
+      db-test:
+        condition: service_healthy
+    command: ["pytest", "-q"]
+    networks:
+      - test_database
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-chatgpt}:${POSTGRES_PASSWORD:-local-dev-only}@db:5432/${POSTGRES_DB:-chatgpt}
+      CHAT_MODE: ${CHAT_MODE:-demo}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-6-luna}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    networks:
+      - application
+      - database
+      - models
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/ || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    networks:
+      application: {}
+      edge: {}
+
+volumes:
+  postgres_data:
+
+networks:
+  application:
+  database:
+    internal: true
+  test_database:
+    internal: true
+  # Model containers need outbound access to fetch public Hugging Face weights; no ports are published.
+  models: {}
+  edge:

@@ -1,0 +1,43 @@
+services:
+  api:
+    environment:
+      COOKIE_SECURE: "true"
+
+  web:
+    networks:
+      edge:
+        ipv4_address: 172.30.251.3
+
+  caddy:
+    image: caddy:2.11.7-alpine
+    restart: unless-stopped
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?Set APP_DOMAIN in the untracked .env file}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile.production:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_healthy
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      edge:
+        ipv4_address: 172.30.251.2
+
+networks:
+  edge:
+    ipam:
+      config:
+        - subnet: 172.30.251.0/24
+
+volumes:
+  caddy_data:
+  caddy_config:

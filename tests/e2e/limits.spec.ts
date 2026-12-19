@@ -1,0 +1,275 @@
+import { expect, test, type Page } from '@playwright/test'
+import { mkdir } from 'node:fs/promises'
+import { resolve } from 'node:path'
+
+type LimitMode = 'none' | 'model' | 'global' | 'payload'
+
+async function installMockApi(page: Page, options: { limit?: LimitMode; delayedStream?: boolean } = {}) {
+  await page.addInitScript(({ limit, delayedStream }) => {
+    const config = {
+      mode: 'live',
+      model: 'Qwen3-1.7B',
+      models: ['Qwen3-1.7B', 'Qwen3-0.6B'],
+      limit,
+      delayedStream,
+    }
+    const state: {
+      turnRequests: Array<Record<string, unknown>>
+      conversations: Array<{ id: string; title: string; updatedAt: string }>
+      messages: Array<Record<string, unknown>>
+      currentId: string | null
+      assistantCount: number
+    } = {
+      turnRequests: [],
+      conversations: [],
+      messages: [],
+      currentId: null,
+      assistantCount: 0,
+    }
+    Object.defineProperty(window, '__lumaMock', { value: state, configurable: false })
+    const jsonResponse = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    })
+    const nativeFetch = window.fetch.bind(window)
+    const wait = (milliseconds: number) => new Promise<void>((resolve) => window.setTimeout(resolve, milliseconds))
+
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      const url = new URL(rawUrl, window.location.origin)
+      if (!url.pathname.startsWith('/api/')) return nativeFetch(input, init)
+
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.pathname === '/api/session' && method === 'GET') return jsonResponse(config)
+      if (url.pathname === '/api/conversations' && method === 'GET') {
+        const query = (url.searchParams.get('q') ?? '').toLowerCase()
+        return jsonResponse({ conversations: state.conversations.filter((item) => item.title.toLowerCase().includes(query)) })
+      }
+      if (url.pathname === '/api/conversations' && method === 'POST') {
+        const id = 'conversation-1'
+        const conversation = { id, title: 'New conversation', updatedAt: new Date().toISOString() }
+        state.currentId = id
+        state.conversations = [conversation]
+        return jsonResponse(conversation)
+      }
+
+      const detail = /^\/api\/conversations\/([^/]+)$/.exec(url.pathname)
+      if (detail && method === 'GET') {
+        const conversation = state.conversations.find((item) => item.id === decodeURIComponent(detail[1]))
+        if (!conversation) return jsonResponse({ detail: 'Conversation not found.' }, 404)
+        return jsonResponse({ ...conversation, messages: state.messages })
+      }
+      if (detail && method === 'PATCH') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { title?: string }
+        const conversation = state.conversations.find((item) => item.id === decodeURIComponent(detail[1]))
+        if (!conversation) return jsonResponse({ detail: 'Conversation not found.' }, 404)
+        conversation.title = body.title ?? conversation.title
+        return jsonResponse(conversation)
+      }
+      if (detail && method === 'DELETE') {
+        state.conversations = state.conversations.filter((item) => item.id !== decodeURIComponent(detail[1]))
+        return new Response(null, { status: 204 })
+      }
+      if (url.pathname.endsWith('/stop') && method === 'POST') {
+        const latestAssistant = [...state.messages].reverse().find((message) => message.role === 'assistant')
+        if (latestAssistant) latestAssistant.status = 'stopped'
+        return new Response(null, { status: 204 })
+      }
+      if (url.pathname.endsWith('/turns') && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        state.turnRequests.push(body)
+        const limitAlreadyUsed = state.turnRequests.length > 1
+        if ((config.limit === 'model' && !limitAlreadyUsed) || config.limit === 'global' || config.limit === 'payload') {
+          const model = typeof body.model === 'string' ? body.model : config.model
+          const isGlobal = config.limit === 'global'
+          const isPayload = config.limit === 'payload'
+          return jsonResponse({
+            detail: isPayload ? 'This message exceeds the 3,500-character or context limit.' : isGlobal ? 'The service is temporarily at capacity.' : `${model} has reached its short-term request limit.`,
+            ...(isPayload ? {} : { scope: isGlobal ? 'global' : 'model', retryAfterSeconds: 24, model }),
+          }, isPayload ? 413 : isGlobal ? 503 : 429)
+        }
+
+        const now = new Date().toISOString()
+        if (body.regenerate !== true) {
+          state.messages.push({
+            id: `user-${state.turnRequests.length}`,
+            role: 'user',
+            content: String(body.content ?? ''),
+            status: 'completed',
+            createdAt: now,
+          })
+        }
+        const assistantId = `assistant-${++state.assistantCount}`
+        const assistant = { id: assistantId, role: 'assistant', content: '', status: 'streaming', createdAt: now }
+        const existingIndex = body.regenerate === true
+          ? [...state.messages].map((item) => item.role).lastIndexOf('assistant')
+          : -1
+        if (existingIndex >= 0) state.messages[existingIndex] = assistant
+        else state.messages.push(assistant)
+
+        const encoder = new TextEncoder()
+        const emit = (controller: ReadableStreamDefaultController<Uint8Array>, event: unknown) => {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`))
+        }
+        let cancelled = false
+        const abort = () => { cancelled = true }
+        init?.signal?.addEventListener('abort', abort, { once: true })
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            void (async () => {
+              emit(controller, { type: 'accepted', messageId: assistantId, model: body.model })
+              if (delayedStream) await wait(260)
+              if (cancelled) return
+              assistant.content = 'A useful answer'
+              emit(controller, { type: 'delta', text: 'A useful answer', model: body.model })
+              if (delayedStream) await wait(900)
+              if (cancelled) return
+              assistant.content += ' with one more detail.'
+              emit(controller, { type: 'delta', text: ' with one more detail.', model: body.model })
+              assistant.status = 'completed'
+              emit(controller, { type: 'completed', model: body.model })
+              if (!cancelled) controller.close()
+            })().catch(() => { cancelled = true })
+          },
+          cancel() { cancelled = true },
+        })
+        return new Response(stream, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } })
+      }
+
+      return jsonResponse({ detail: 'Unmocked API route.' }, 404)
+    }
+  }, { limit: options.limit ?? 'none', delayedStream: options.delayedStream ?? false })
+}
+
+async function mockPage(page: Page, options: { limit?: LimitMode; delayedStream?: boolean } = {}) {
+  await installMockApi(page, options)
+  await page.goto('/')
+  await expect(page.getByTestId('new-chat')).toBeVisible()
+  await expect(page.getByTestId('composer-input')).toBeVisible()
+}
+
+async function turnRequests(page: Page) {
+  return page.evaluate(() => (window as unknown as {
+    __lumaMock: { turnRequests: Array<Record<string, unknown>> }
+  }).__lumaMock.turnRequests)
+}
+
+test('desktop and mobile home screens remain usable at both viewport sizes', async ({ page }) => {
+  await mockPage(page)
+  await page.setViewportSize({ width: 1472, height: 695 })
+  await expect(page.getByRole('heading', { name: 'What’s on your mind today?' })).toBeVisible()
+  await expect(page.getByTestId('model-selector')).toContainText('Qwen3-1.7B')
+  await expect(page.getByTestId('composer-input')).toBeVisible()
+  await expect(page.getByRole('button', { name: /Explain a complex idea simply/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /ช่วยอธิบายเรื่องยาก พร้อมยกตัวอย่าง/ })).toBeVisible()
+  const desktopSidebar = await page.locator('.sidebar').boundingBox()
+  expect(desktopSidebar?.width).toBe(280)
+
+  const screenshotDirectory = resolve(process.cwd(), '../docs/screenshots')
+  await mkdir(screenshotDirectory, { recursive: true })
+  await page.screenshot({ path: resolve(screenshotDirectory, 'luma-desktop.png'), fullPage: true })
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.waitForTimeout(280)
+  await expect(page.getByRole('heading', { name: 'What’s on your mind today?' })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  await page.screenshot({ path: resolve(screenshotDirectory, 'luma-mobile.png'), fullPage: true })
+  await page.getByRole('button', { name: 'Open conversations' }).click()
+  await expect(page.getByTestId('new-chat')).toBeVisible()
+})
+
+test('the model picker and theme setting persist their choices locally', async ({ page }) => {
+  await mockPage(page)
+  await page.getByTestId('model-selector').click()
+  await expect(page.getByRole('radiogroup', { name: 'Available models' })).toBeVisible()
+  await page.getByRole('radio', { name: /Qwen3-0.6B/ }).click()
+  await expect(page.getByTestId('model-selector')).toContainText('Qwen3-0.6B')
+  expect(await page.evaluate(() => localStorage.getItem('luma-model'))).toBe('Qwen3-0.6B')
+
+  await page.getByTestId('profile-menu-trigger').click()
+  await page.getByRole('menuitemradio', { name: 'Light' }).click()
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('light')
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('luma-theme'))).toBe('light')
+
+  await page.reload()
+  await expect(page.getByTestId('model-selector')).toContainText('Qwen3-0.6B')
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('light')
+})
+
+test('a model limit preserves the draft and only switches after an explicit choice', async ({ page }) => {
+  await mockPage(page, { limit: 'model' })
+  const prompt = 'ช่วยอธิบายเรื่องการเก็บข้อมูลอย่างปลอดภัย'
+  await page.getByTestId('composer-input').fill(prompt)
+  await page.getByTestId('send-button').click()
+
+  const limitAlert = page.getByTestId('turn-limit-error')
+  await expect(limitAlert).toBeVisible()
+  await expect(limitAlert).toContainText('Qwen3-1.7B')
+  await expect(limitAlert).toContainText('24 seconds')
+  await expect(page.getByTestId('composer-input')).toHaveValue(prompt)
+  expect(await turnRequests(page)).toHaveLength(1)
+
+  await page.getByTestId('switch-model').click()
+  await expect(page.getByTestId('composer-input')).toHaveValue(prompt)
+  await expect(page.getByTestId('model-selector')).toContainText('Qwen3-0.6B')
+  expect(await turnRequests(page)).toHaveLength(1)
+
+  await page.getByTestId('send-button').click()
+  await expect(page.getByTestId('assistant-message').last()).toContainText('A useful answer')
+  const requests = await turnRequests(page)
+  expect(requests).toHaveLength(2)
+  expect(requests[0].model).toBe('Qwen3-1.7B')
+  expect(requests[1].model).toBe('Qwen3-0.6B')
+  expect(requests[1].content).toBe(prompt)
+})
+
+test('a global service limit keeps the draft and does not offer a model switch or retry', async ({ page }) => {
+  await mockPage(page, { limit: 'global' })
+  const prompt = 'Plan an easy afternoon.'
+  await page.getByTestId('composer-input').fill(prompt)
+  await page.getByTestId('send-button').click()
+
+  const limitAlert = page.getByTestId('turn-limit-error')
+  await expect(limitAlert).toBeVisible()
+  await expect(limitAlert).toContainText('affects every model')
+  await expect(limitAlert).toContainText('24 seconds')
+  await expect(page.getByTestId('composer-input')).toHaveValue(prompt)
+  await expect(page.getByTestId('switch-model')).toHaveCount(0)
+  expect(await turnRequests(page)).toHaveLength(1)
+})
+
+test('a 413 response restores the draft and oversized text attachments explain the limit', async ({ page }) => {
+  await mockPage(page, { limit: 'payload' })
+  const prompt = 'Summarize this long report.'
+  await page.getByTestId('composer-input').fill(prompt)
+  await page.getByTestId('send-button').click()
+  const limitAlert = page.getByTestId('turn-limit-error')
+  await expect(limitAlert).toContainText('This message is too long')
+  await expect(limitAlert).toContainText('3,500-character')
+  await expect(page.getByTestId('composer-input')).toHaveValue(prompt)
+
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'long-report.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('x'.repeat(3_600)),
+  })
+  await expect(page.getByRole('status')).toContainText('more than 3,500 characters')
+  expect(await turnRequests(page)).toHaveLength(1)
+})
+
+test('streamed text appears before completion and Stop ends the response', async ({ page }) => {
+  await mockPage(page, { delayedStream: true })
+  await page.getByTestId('composer-input').fill('Give me a short answer.')
+  await page.getByTestId('send-button').click()
+
+  const answer = page.getByTestId('assistant-message').last()
+  await expect(answer).toContainText('A useful answer', { timeout: 5_000 })
+  await expect(answer).not.toContainText('one more detail')
+  await expect(page.getByTestId('stop-button')).toBeVisible()
+  await page.getByTestId('stop-button').click()
+  await expect(answer).toContainText('Response stopped')
+  await page.getByTestId('model-selector').click()
+  await page.getByRole('radio', { name: /Qwen3-0.6B/ }).click()
+  await expect(page.getByTestId('model-selector')).toContainText('Qwen3-0.6B')
+  expect(await turnRequests(page)).toHaveLength(1)
+})

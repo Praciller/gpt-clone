@@ -1,0 +1,10 @@
+localhost {
+	tls internal
+
+	@api path /api/*
+	reverse_proxy @api web:80 {
+		flush_interval -1
+	}
+
+	reverse_proxy web:80
+}

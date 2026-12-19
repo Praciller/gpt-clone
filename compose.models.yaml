@@ -1,0 +1,138 @@
+services:
+  api:
+    environment:
+      CHAT_MODE: live
+      AI_PROVIDER: local
+      AI_API_STYLE: chat_completions
+      AI_MODEL: Qwen3-1.7B
+      AI_BASE_URL: http://llm:8080/v1
+      AI_DISABLE_THINKING: "true"
+      AI_FALLBACK_PROVIDER: local
+      AI_FALLBACK_MODEL: Qwen3-0.6B
+      AI_FALLBACK_BASE_URL: http://llm-fallback:8080/v1
+      AI_FALLBACK_API_STYLE: chat_completions
+      AI_FALLBACK_DISABLE_THINKING: "true"
+      MAX_INPUT_CHARS: "3500"
+      MAX_CONTEXT_BYTES: "3500"
+      MAX_OUTPUT_TOKENS: "256"
+      SESSION_REQUESTS_PER_MINUTE: "8"
+      SESSION_REQUESTS_PER_DAY: "200"
+      GLOBAL_LIVE_REQUESTS_PER_DAY: "1500"
+      MODEL_LIVE_REQUESTS_PER_DAY: "750"
+      SESSION_LIVE_REQUESTS_PER_MODEL_PER_DAY: "100"
+      IP_LIVE_REQUESTS_PER_DAY: "300"
+      GLOBAL_LIVE_TOKENS_PER_DAY: "6000000"
+      MODEL_LIVE_TOKENS_PER_DAY: "3000000"
+      SESSION_LIVE_TOKENS_PER_MODEL_PER_DAY: "400000"
+      IP_LIVE_TOKENS_PER_DAY: "1200000"
+      LOCAL_MAX_ACTIVE_TOTAL: "2"
+      LOCAL_MAX_ACTIVE_PER_MODEL: "1"
+      DB_POOL_MAX_SIZE: "8"
+      TRUST_PROXY_HEADERS: "true"
+    depends_on:
+      llm:
+        condition: service_healthy
+      llm-fallback:
+        condition: service_healthy
+
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:b5197d09c3a2c93bd2b8348b4e9c1080975213ed101f3af1b96276f27ab9a30b
+    restart: unless-stopped
+    command:
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --hf-repo
+      - Qwen/Qwen3-1.7B-GGUF:Q8_0
+      - --alias
+      - Qwen3-1.7B
+      - --ctx-size
+      - "4096"
+      - --threads
+      - "2"
+      - --parallel
+      - "1"
+      - --batch-size
+      - "128"
+      - --ubatch-size
+      - "64"
+      - --jinja
+      - --reasoning
+      - off
+      - --temp
+      - "0.6"
+      - --top-p
+      - "0.95"
+      - --top-k
+      - "20"
+    volumes:
+      - llama_primary_cache:/root/.cache/huggingface
+    cpus: 2.0
+    mem_limit: 4g
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 20m
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - models
+
+  llm-fallback:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:b5197d09c3a2c93bd2b8348b4e9c1080975213ed101f3af1b96276f27ab9a30b
+    restart: unless-stopped
+    command:
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - --hf-repo
+      - Qwen/Qwen3-0.6B-GGUF:Q8_0
+      - --alias
+      - Qwen3-0.6B
+      - --ctx-size
+      - "4096"
+      - --threads
+      - "2"
+      - --parallel
+      - "1"
+      - --batch-size
+      - "128"
+      - --ubatch-size
+      - "64"
+      - --jinja
+      - --reasoning
+      - off
+      - --temp
+      - "0.6"
+      - --top-p
+      - "0.95"
+      - --top-k
+      - "20"
+    volumes:
+      - llama_fallback_cache:/root/.cache/huggingface
+    cpus: 2.0
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 20m
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - models
+
+volumes:
+  llama_primary_cache:
+  llama_fallback_cache:

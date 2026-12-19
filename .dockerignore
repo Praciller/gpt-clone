@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+secrets/
+**/node_modules
+**/dist
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/.mypy_cache
+**/*.tsbuildinfo
+**/.venv
+tests/test-results
+tests/playwright-report

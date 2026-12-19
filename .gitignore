@@ -1,0 +1,32 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+secrets/*
+!secrets/.gitkeep
+
+# JavaScript and Python build output
+node_modules/
+frontend/dist/
+dist/
+coverage/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+**/.pytest_cache/
+.ruff_cache/
+**/.ruff_cache/
+.mypy_cache/
+**/.mypy_cache/
+*.tsbuildinfo
+
+# Browser test output (keep curated screenshots under docs/screenshots/)
+playwright-report/
+test-results/
+
+# Editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

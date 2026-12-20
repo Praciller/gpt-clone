@@ -1,5 +1,5 @@
 [project]
-name = "luma-chat-backend"
+name = "gpt-clone-backend"
 version = "0.1.0"
 description = "A small, session-based ChatGPT clone backend"
 requires-python = ">=3.12"

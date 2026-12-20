@@ -30,7 +30,7 @@ test('mobile chat supports Markdown copy, replay, reload, history search, rename
     if (process.env.UPDATE_SCREENSHOTS === '1') {
       const screenshotDirectory = resolve(process.cwd(), '../docs/screenshots')
       await mkdir(screenshotDirectory, { recursive: true })
-      await page.screenshot({ path: resolve(screenshotDirectory, 'luma-conversation-mobile.png'), fullPage: true })
+      await page.screenshot({ path: resolve(screenshotDirectory, 'gpt-conversation-mobile.png'), fullPage: true })
     }
 
     await page.getByRole('button', { name: 'Copy response' }).click()

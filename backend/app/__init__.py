@@ -1,1 +1,1 @@
-"""Luma chat application package."""
+"""GPT Clone chat application package."""

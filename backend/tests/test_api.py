@@ -762,7 +762,9 @@ def test_profile_projects_conversation_organization_and_export(settings: Setting
         export_response = owner.get("/api/export")
         assert export_response.status_code == 200
         assert export_response.headers["cache-control"] == "no-store"
-        assert "attachment;" in export_response.headers["content-disposition"]
+        assert export_response.headers["content-disposition"] == (
+            'attachment; filename="gpt-data-export.json"'
+        )
         exported = export_response.json()
         assert exported["profile"]["displayName"] == "Ada Lovelace"
         assert exported["projects"] == [{"id": project_id, "name": "Archive"}]

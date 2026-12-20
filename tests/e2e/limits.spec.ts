@@ -310,10 +310,10 @@ test('desktop and mobile home screens remain usable at both viewport sizes', asy
   const screenshotDirectory = resolve(process.cwd(), '../docs/screenshots')
   if (process.env.UPDATE_SCREENSHOTS === '1') {
     await mkdir(screenshotDirectory, { recursive: true })
-    await page.screenshot({ path: resolve(screenshotDirectory, 'luma-desktop.png'), fullPage: true })
+    await page.screenshot({ path: resolve(screenshotDirectory, 'gpt-desktop.png'), fullPage: true })
     await page.getByTestId('profile-menu-trigger').click()
     await expect(page.getByTestId('profile-menu')).toBeVisible()
-    await page.screenshot({ path: resolve(screenshotDirectory, 'luma-profile.png'), fullPage: true })
+    await page.screenshot({ path: resolve(screenshotDirectory, 'gpt-profile.png'), fullPage: true })
     await page.getByTestId('profile-menu-trigger').click()
   }
 
@@ -322,7 +322,7 @@ test('desktop and mobile home screens remain usable at both viewport sizes', asy
   await expect(page.getByRole('heading', { name: 'Hey, there. Ready to dive in?' })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   if (process.env.UPDATE_SCREENSHOTS === '1') {
-    await page.screenshot({ path: resolve(screenshotDirectory, 'luma-mobile.png'), fullPage: true })
+    await page.screenshot({ path: resolve(screenshotDirectory, 'gpt-mobile.png'), fullPage: true })
   }
   await page.getByRole('button', { name: 'Open conversations' }).click()
   await expect(page.getByTestId('new-chat')).toBeVisible()

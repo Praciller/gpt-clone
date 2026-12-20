@@ -14,13 +14,15 @@ test('demo projects scope new chats and archive them without losing the transcri
     await page.getByTestId('create-project').click()
     await page.getByTestId('project-name').fill('Demo project flow')
     await page.getByRole('dialog').getByRole('button', { name: 'Create project' }).click()
+    const projectOptions = page.getByRole('button', { name: 'Options for Demo project flow' })
+    await expect(projectOptions).toBeVisible()
 
     const projectResponse = await page.request.get('/api/projects', { headers: workspaceHeaders })
     const projects = (await projectResponse.json()).projects as Array<{ id: string; name: string }>
     projectId = projects.find((project) => project.name === 'Demo project flow')?.id
     expect(projectId).toBeTruthy()
 
-    await page.getByRole('button', { name: 'Options for Demo project flow' }).click()
+    await projectOptions.click()
     await page.getByRole('menuitem', { name: 'New chat in project' }).click()
     await expect(page.locator('.project-context-label')).toContainText('In Demo project flow')
     await page.getByTestId('composer-input').fill('List two practical next steps for this project.')

@@ -817,7 +817,7 @@ wheels = [
 ]
 
 [[package]]
-name = "luma-chat-backend"
+name = "gpt-clone-backend"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

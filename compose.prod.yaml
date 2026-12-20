@@ -13,6 +13,7 @@ services:
     restart: unless-stopped
     environment:
       APP_DOMAIN: ${APP_DOMAIN:?Set APP_DOMAIN in the untracked .env file}
+      PREVIOUS_DOMAIN: ${PREVIOUS_DOMAIN:-http://localhost}
     ports:
       - "80:80"
       - "443:443"

@@ -1,20 +1,20 @@
-# GPT
+# GPT Clone
 
-[![CI](https://github.com/Praciller/luma-chat/actions/workflows/ci.yml/badge.svg)](https://github.com/Praciller/luma-chat/actions/workflows/ci.yml) · [Source repository](https://github.com/Praciller/luma-chat)
+[![CI](https://github.com/Praciller/gpt-clone/actions/workflows/ci.yml/badge.svg)](https://github.com/Praciller/gpt-clone/actions/workflows/ci.yml) · [Source repository](https://github.com/Praciller/gpt-clone)
 
 GPT is an independent, bilingual chat application with streamed replies, saved conversations, projects, temporary chats, profile personalization, and privacy controls. It is not affiliated with or endorsed by OpenAI. The local default is a deterministic demo service; the public demo uses private CPU Qwen models and needs no paid model-provider key.
 
-**Try the public demo:** [luma.dreamlogsdata.com](https://luma.dreamlogsdata.com). CPU inference can take longer than the local demo to answer.
+**Try the public demo:** [gpt.dreamlogsdata.com](https://gpt.dreamlogsdata.com). CPU inference can take longer than the local demo to answer.
 
-![GPT chat on desktop](docs/screenshots/luma-desktop.png)
+![GPT chat on desktop](docs/screenshots/gpt-desktop.png)
 
-[Chat](docs/screenshots/luma-chat.png) · [Mobile](docs/screenshots/luma-mobile.png) · [Email sign-in](docs/screenshots/gpt-sign-in.png) · [Profile menu](docs/screenshots/luma-profile.png) · [Account](docs/screenshots/luma-settings-account.png) · [Personalization](docs/screenshots/luma-settings-personalization.png)
+[Chat](docs/screenshots/gpt-chat.png) · [Mobile](docs/screenshots/gpt-mobile.png) · [Email sign-in](docs/screenshots/gpt-sign-in.png) · [Profile menu](docs/screenshots/gpt-profile.png) · [Account](docs/screenshots/gpt-settings-account.png) · [Personalization](docs/screenshots/gpt-settings-personalization.png)
 
-Product details: [About GPT Dream Chat](frontend/public/about.html) · [Privacy and data controls](frontend/public/privacy.html).
+Product details: [About GPT Dream Chat](https://gpt.dreamlogsdata.com/about.html) · [Privacy and data controls](https://gpt.dreamlogsdata.com/privacy.html).
 
 ## Try it in two minutes
 
-1. Open the [public demo](https://luma.dreamlogsdata.com), start a chat, and try: “Give me three low-cost ideas for a rainy afternoon.”
+1. Open the [public demo](https://gpt.dreamlogsdata.com), start a chat, and try: “Give me three low-cost ideas for a rainy afternoon.”
 2. Try a bilingual prompt: “Plan one relaxed day in Bangkok with food and transit tips. / ช่วยวางแผนเที่ยวกรุงเทพฯ แบบสบาย ๆ หนึ่งวัน พร้อมร้านอาหารและการเดินทางด้วย”
 3. Use a chat’s menu to pin or archive it. Create a project from the sidebar and start a chat in that project.
 4. Open the profile menu and visit Account, Personalization, Appearance, Voice, and Usage. Set a nickname or custom instructions. The Temporary button is in the page’s upper-right corner; temporary chats never appear in history or search and expire after 24 hours.
@@ -41,7 +41,7 @@ docker compose up --build -d --wait
 
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080). Check container status with `docker compose ps`; the health endpoint is [http://127.0.0.1:8080/health](http://127.0.0.1:8080/health). The browser port is loopback-bound. API and PostgreSQL ports are private to Compose.
 
-To enable Google sign-in locally, create a Google OAuth web client and set `GOOGLE_CLIENT_ID` in an untracked `.env` file. Add the exact browser origin `http://127.0.0.1:8080` to its authorized JavaScript origins. For public use, add `https://luma.dreamlogsdata.com` as a separate authorized origin and configure the same client ID on the server. Email/password sign-in does not require Google configuration. Never put OAuth client secrets, database credentials, or model-provider credentials in browser code.
+To enable Google sign-in locally, create a Google OAuth web client and set `GOOGLE_CLIENT_ID` in an untracked `.env` file. Add the exact browser origin `http://127.0.0.1:8080` to its authorized JavaScript origins. For public use, add `https://gpt.dreamlogsdata.com` as a separate authorized origin and configure the same client ID on the server. Email/password sign-in does not require Google configuration. Never put OAuth client secrets, database credentials, or model-provider credentials in browser code.
 
 To stop the local stack, run `docker compose down`. Conversation data remains in the `postgres_data` volume. `docker compose down --volumes` permanently removes local database data.
 
@@ -120,7 +120,7 @@ $env:UPDATE_SCREENSHOTS = '1'
 npm --prefix tests test -- --grep settings
 ```
 
-The files are written to `docs/screenshots/luma-settings-*.png`. Test counts are intentionally not duplicated here; check the current workflow for its actual result.
+The files are written to `docs/screenshots/gpt-settings-*.png`. Test counts are intentionally not duplicated here; check the current workflow for its actual result.
 
 ## Operations
 
@@ -130,18 +130,24 @@ The files are written to `docs/screenshots/luma-settings-*.png`. Test counts are
 - An API restart ends active streams; startup marks unfinished assistant responses as interrupted. Completed messages remain stored.
 - To make public serving private again, apply the staging overlay and remove the public DNS record separately if ending service. Preserve PostgreSQL and Caddy volumes; do not run `down --volumes` on a server.
 
-To serve publicly, set `APP_DOMAIN` and a strong `POSTGRES_PASSWORD` in an ignored `.env`, point DNS at the VM, then apply the production overlay:
+Set `APP_DOMAIN` and a strong `POSTGRES_PASSWORD` in an ignored `.env`, point DNS at the VM and apply the production overlay. Keep the existing Compose project name on upgrades so the PostgreSQL and model volumes stay attached.
 
 ```sh
-docker compose -p luma -f compose.yaml -f compose.models.yaml -f compose.prod.yaml up --build -d --wait
+docker compose -f compose.yaml -f compose.models.yaml -f compose.prod.yaml up --build -d --wait
 ```
+
+### Changing domains
+
+Add the new HTTPS origin to the existing Google Web client. Update the homepage and privacy links to `/about.html` and `/privacy.html` on the new host. Verify sign-in before removing the previous origin.
+
+Set `PREVIOUS_DOMAIN` to the previous hostname and keep its DNS record pointing at Caddy. Old page links redirect with their path and query intact. API writes on the previous host return HTTP 410. Account owners sign in again on the new host to recover their data. Guest cookies are host-only. During the transition, a guest can download a JSON export by opening `/api/export` on the previous host in the original browser. The export limits above apply. No cookies or tokens travel in the redirect URL.
 
 Create a private backup and restore-test it in a separate database before relying on it. The export and backups contain sensitive conversation data; keep them out of source control:
 
 ```sh
 umask 077
 docker compose exec -T db pg_dump -U chatgpt chatgpt > backup.sql
-docker compose exec -T db createdb -U chatgpt luma_restore_check
-docker compose exec -T db psql -v ON_ERROR_STOP=1 -U chatgpt -d luma_restore_check < backup.sql
-docker compose exec -T db dropdb -U chatgpt luma_restore_check
+docker compose exec -T db createdb -U chatgpt gpt_restore_check
+docker compose exec -T db psql -v ON_ERROR_STOP=1 -U chatgpt -d gpt_restore_check < backup.sql
+docker compose exec -T db dropdb -U chatgpt gpt_restore_check
 ```

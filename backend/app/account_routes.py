@@ -402,5 +402,5 @@ def register_account_routes(
         return StreamingResponse(
             stream_export(),
             media_type="application/json",
-            headers={"Content-Disposition": 'attachment; filename="luma-export.json"'},
+            headers={"Content-Disposition": 'attachment; filename="gpt-data-export.json"'},
         )

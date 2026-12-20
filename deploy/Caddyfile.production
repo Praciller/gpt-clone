@@ -15,3 +15,21 @@
 
 	reverse_proxy web:80
 }
+
+# Host-only guest cookies cannot follow a move to another hostname.
+{$PREVIOUS_DOMAIN:http://localhost} {
+	header Referrer-Policy no-referrer
+	@guestExport {
+		method GET
+		path /api/export
+		header Cookie *luma_session=*
+		not header Cookie *luma_auth=*
+	}
+	@navigation method GET HEAD
+	route {
+		reverse_proxy @guestExport web:80
+		respond /api/* 410
+		redir @navigation https://{$APP_DOMAIN}{uri} 308
+		respond 410
+	}
+}

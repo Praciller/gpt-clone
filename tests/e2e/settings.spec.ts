@@ -36,7 +36,7 @@ test('settings edits a guest profile, personalizes replies, searches sections, a
   await page.getByTestId('settings-save-display-name').click()
   await expect(page.locator('.settings-profile-name')).toHaveText('Mina Sample')
   await expect(page.getByRole('status')).toContainText('Display name saved.')
-  await saveSettingsScreenshot(page, 'luma-settings-account.png')
+  await saveSettingsScreenshot(page, 'gpt-settings-account.png')
   await page.getByTestId('settings-account-data-link').click()
   await expect(page.getByTestId('settings-section-data')).toBeVisible()
 
@@ -45,7 +45,7 @@ test('settings edits a guest profile, personalizes replies, searches sections, a
   await page.getByTestId('profile-instructions').fill('Use brief, clear bullet points.')
   await page.getByTestId('settings-save-profile').click()
   await expect(page.getByRole('status')).toContainText('Personalization saved.')
-  await saveSettingsScreenshot(page, 'luma-settings-personalization.png')
+  await saveSettingsScreenshot(page, 'gpt-settings-personalization.png')
 
   await page.getByTestId('settings-search').fill('archive')
   await expect(page.getByTestId('settings-nav-archived')).toBeVisible()

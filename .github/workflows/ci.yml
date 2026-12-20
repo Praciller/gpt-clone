@@ -48,6 +48,11 @@ jobs:
       - name: Run no-cost demo load smoke
         run: python tests/load_smoke.py --users 8 --turns 2
 
+      - name: Verify email delivery and recovery through local SMTP
+        run: |
+          docker compose -f compose.yaml -f compose.mail.yaml up -d --wait --wait-timeout 120
+          MAILPIT_URL=http://127.0.0.1:8025 npm --prefix tests test -- --fail-on-flaky-tests
+
       - name: Show service logs on failure
         if: failure()
         run: docker compose logs --no-color

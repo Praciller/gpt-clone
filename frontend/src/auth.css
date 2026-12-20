@@ -28,6 +28,9 @@
 .auth-submit { min-height: 43px; margin-top: 20px; border: 0; border-radius: 10px; background: var(--text); color: var(--accent-text); cursor: pointer; font: inherit; font-size: 13px; font-weight: 650; transition: opacity .15s ease, transform .15s ease; }
 .auth-submit:hover:not(:disabled) { transform: translateY(-1px); opacity: .92; }
 .auth-submit:disabled { cursor: wait; opacity: .65; }
+.auth-forgot { align-self: flex-end; margin-top: 12px; padding: 4px 0; background: none; border: 0; color: var(--text-soft); font: inherit; font-size: 13px; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.auth-notice { margin: 16px 0 0; color: var(--text-soft); font-size: 13px; line-height: 1.6; }
+.auth-confirm-label { margin-top: 16px; }
 .auth-footer { margin-top: 20px; padding-top: 17px; border-top: 1px solid var(--line); text-align: center; }
 .auth-guest-link { min-height: 35px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 9px; background: transparent; color: var(--text-soft); cursor: pointer; font: inherit; font-size: 12px; font-weight: 550; }
 .auth-guest-link:hover:not(:disabled) { background: var(--raised-hover); color: var(--text); }

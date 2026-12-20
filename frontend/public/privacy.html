@@ -46,7 +46,7 @@
           <h3>Google</h3>
           <p>When Google sign-in is configured, the server verifies a Google identity token. The account record uses the Google subject identifier and the verified email address for identity. GPT Dream Chat does not ask for your Google password or request access to Gmail, Drive, contacts, or files.</p>
           <h3>Email and password</h3>
-          <p>Email/password accounts store a normalized email address and an Argon2id password hash; the password is not stored as plain text. Passwords must contain 12–128 characters. Email ownership is not verified, no verification or password-reset emails are sent, and a self-service password reset is not available.</p>
+          <p>Email/password accounts store a normalized email address and an Argon2id password hash; the password is not stored as plain text. Passwords must contain 12–128 characters. On the hosted site, Resend processes your email address and the verification or password reset message. These messages contain a single-use link valid for 15 minutes. We store a digest of the link token and the requested address until use, replacement or expiry cleanup. Chat content and passwords are never included in these emails. Resetting a password signs out all devices for that email account.</p>
           <p>Google and email/password accounts are not automatically linked, even when they use the same email address. Guest data is not merged into an account when you sign in. Signing out revokes the current account-device credential and returns that browser to its separate guest workspace.</p>
         </section>
 

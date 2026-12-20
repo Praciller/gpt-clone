@@ -11,7 +11,7 @@ from uuid import uuid4
 import asyncpg
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
 
@@ -22,11 +22,14 @@ from app.auth import (
     token_hash,
 )
 from app.config import Settings
+from app.mail import issue_link
 from app.errors import ApiError
 from app.models import (
     AuthCredentialsBody,
     AuthLogoutBody,
     GoogleCredentialBody,
+    MailConfirmation,
+    MailRequest,
     PreferencesPatchBody,
 )
 from app.utils import client_ip_key
@@ -264,12 +267,16 @@ async def _finish_account_login(
     email: str,
     *,
     category: str,
+    checked_hash: str,
 ) -> Response:
     async with request.app.state.pool.acquire() as connection:
         async with connection.transaction():
-            await connection.fetchrow(
-                "SELECT id FROM accounts WHERE id = $1 FOR UPDATE", account_id
+            # A concurrent password reset must also invalidate an in-flight login.
+            current_hash = await connection.fetchval(
+                "SELECT password_hash FROM accounts WHERE id = $1 FOR UPDATE", account_id
             )
+            if current_hash != checked_hash:
+                raise HTTPException(status_code=401, detail=INVALID_CREDENTIALS)
             await _make_workspace(connection, account_id)
             raw_token = await _issue_credential(connection, request, config, account_id)
             await _clear_attempts(
@@ -332,6 +339,7 @@ def register_auth_routes(app: FastAPI, config: Settings) -> None:
                 "id": account.account_id,
                 "email": account.email,
                 "provider": account.provider,
+                "emailVerified": account.email_verified,
             }
             if account is not None
             else None
@@ -367,12 +375,81 @@ def register_auth_routes(app: FastAPI, config: Settings) -> None:
             )
         return {
             "user": user,
+            "emailLinks": config.mail_transport != "off",
             "googleClientId": config.google_client_id,
             "googleNonce": nonce,
         }
 
+    @app.post("/api/auth/email/request", status_code=204)
+    async def request_link(
+        body: MailRequest, request: Request, background: BackgroundTasks
+    ) -> Response:
+        if config.mail_transport == "off":
+            raise HTTPException(status_code=503, detail="Email delivery is disabled.")
+        email = normalized_email(body.email)
+        retry = await _record_attempts(request, config, email, category="email-link")
+        if retry is not None:
+            raise _too_many_attempts(retry)
+        background.add_task(issue_link, request.app.state.pool, config, email, body.purpose)
+        return Response(status_code=204, background=background)
+
+    @app.post("/api/auth/email/confirm", status_code=204)
+    async def confirm_link(body: MailConfirmation, request: Request) -> Response:
+        invalid = HTTPException(status_code=400, detail="This link is invalid or expired.")
+        if config.mail_transport == "off":
+            raise invalid
+        retry = await _record_attempts(request, config, None, category="email-confirm")
+        if retry is not None:
+            raise _too_many_attempts(retry)
+        digest = token_hash(body.token)
+        pool = request.app.state.pool
+        condition = "token_hash=$1 AND purpose=$2 AND expires_at > clock_timestamp()"
+        # Do not reserve an Argon2 slot or hold a database lock for arbitrary links.
+        if not await pool.fetchval(
+            f"SELECT TRUE FROM email_links WHERE {condition}", digest, body.purpose
+        ):
+            raise invalid
+        encoded = await _hash_password(request, body.password)
+        async with pool.acquire() as db, db.transaction():
+            link = await db.fetchrow(
+                f"DELETE FROM email_links WHERE {condition} RETURNING email,account_id",
+                digest, body.purpose,
+            )
+            if link is None:
+                raise invalid
+            if body.purpose == "verify":
+                account_id = str(uuid4())
+                created = await db.fetchval(
+                    """
+                    INSERT INTO accounts(id,email,provider,password_hash,email_verified_at)
+                    VALUES ($1,$2,'email',$3,NOW()) ON CONFLICT DO NOTHING RETURNING id
+                    """, account_id, link["email"], encoded,
+                )
+                if not created:
+                    raise invalid
+                await _make_workspace(db, account_id)
+                await db.execute(
+                    "INSERT INTO account_preferences(account_id) VALUES ($1)", account_id
+                )
+            else:
+                account_id = await db.fetchval(
+                    """
+                    UPDATE accounts SET password_hash=$3, email_verified_at=NOW()
+                    WHERE id=$1 AND email=$2 AND provider='email' RETURNING id
+                    """, link["account_id"], link["email"], encoded,
+                )
+                if not account_id:
+                    raise invalid
+                await db.execute(
+                    """UPDATE account_auth_credentials SET revoked_at=NOW()
+                       WHERE account_id=$1 AND revoked_at IS NULL""", account_id,
+                )
+        return Response(status_code=204)
+
     @app.post("/api/auth/register", status_code=204)
     async def register(body: AuthCredentialsBody, request: Request) -> Response:
+        if config.mail_transport != "off":
+            raise HTTPException(status_code=403, detail="Verify your email before signing up.")
         email = normalized_email(body.email)
         retry_after = await _record_attempts(
             request, config, email, category="email-register"
@@ -446,6 +523,7 @@ def register_auth_routes(app: FastAPI, config: Settings) -> None:
             account["id"],
             account["email"],
             category="email-login",
+            checked_hash=account["password_hash"],
         )
 
     @app.post("/api/auth/google", status_code=204)
@@ -497,8 +575,8 @@ def register_auth_routes(app: FastAPI, config: Settings) -> None:
                     account_id = str(uuid4())
                     account = await connection.fetchrow(
                         """
-                        INSERT INTO accounts(id, email, provider, google_sub)
-                        VALUES ($1, $2, 'google', $3)
+                        INSERT INTO accounts(id, email, provider, google_sub, email_verified_at)
+                        VALUES ($1, $2, 'google', $3, NOW())
                         ON CONFLICT DO NOTHING
                         RETURNING id
                         """,

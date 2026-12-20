@@ -1,0 +1,18 @@
+# Local mail sandbox. No external messages, no production credentials.
+services:
+  api:
+    environment:
+      EMAIL_TRANSPORT: mailpit
+      EMAIL_PUBLIC_ORIGIN: http://127.0.0.1:${APP_PORT:-8080}
+      EMAIL_FROM: GPT Dream Chat <accounts@localhost.test>
+    depends_on:
+      mailpit:
+        condition: service_started
+  mailpit:
+    image: axllent/mailpit:v1.27.8@sha256:6abc8e633df15eaf785cfcf38bae48e66f64beecdc03121e249d0f9ec15f0707
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
+    networks:
+      - application
+    environment:
+      MP_MAX_MESSAGES: "50"

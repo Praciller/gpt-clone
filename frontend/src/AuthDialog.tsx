@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { ApiError } from './api'
+import { api, ApiError } from './api'
 import type { AuthBootstrap } from './types'
 import './auth.css'
 
-type AuthMode = 'login' | 'register'
+type AuthMode = 'login' | 'register' | 'forgot'
 type GoogleCredentialResponse = { credential?: string }
 type GoogleIdApi = {
   initialize: (options: {
@@ -30,11 +30,12 @@ declare global {
 }
 
 type AuthDialogProps = {
+  emailLinks: boolean
   isLight: boolean
   onClose: () => void
   onContinueAsGuest: () => void
   onRefreshGoogleConfig: () => Promise<AuthBootstrap>
-  onSubmit: (mode: AuthMode, email: string, password: string) => Promise<void>
+  onSubmit: (mode: 'login' | 'register', email: string, password: string) => Promise<void>
   onGoogleCredential: (credential: string) => Promise<void>
 }
 
@@ -49,6 +50,7 @@ function errorMessage(error: unknown, mode: AuthMode) {
 }
 
 export function AuthDialog({
+  emailLinks,
   isLight,
   onClose,
   onContinueAsGuest,
@@ -57,6 +59,21 @@ export function AuthDialog({
   onGoogleCredential,
 }: AuthDialogProps) {
   const [mode, setMode] = useState<AuthMode>('login')
+  const [sent, setSent] = useState(false)
+  const [cooldown, setCooldown] = useState(0)
+  const requestLink = emailLinks && mode !== 'login'
+  const switchMode = (next: AuthMode) => {
+    setMode(next)
+    setPassword('')
+    setError('')
+    setSent(false)
+    setCooldown(0)
+  }
+  useEffect(() => {
+    if (!cooldown) return
+    const timer = window.setTimeout(() => setCooldown((n) => n - 1), 1000)
+    return () => window.clearTimeout(timer)
+  }, [cooldown])
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
@@ -165,7 +182,8 @@ export function AuthDialog({
       emailRef.current?.focus()
       return
     }
-    if (password.length < 12 || password.length > 128) {
+    if (busy || cooldown) return
+    if (!requestLink && (password.length < 12 || password.length > 128)) {
       setError('Use a password between 12 and 128 characters.')
       return
     }
@@ -173,7 +191,11 @@ export function AuthDialog({
     setError('')
     setBusy(true)
     try {
-      await onSubmit(mode, cleanEmail, password)
+      if (requestLink) {
+        await api.requestEmailLink(cleanEmail, mode === 'forgot' ? 'reset' : 'verify')
+        setSent(true)
+        setCooldown(60)
+      } else if (mode !== 'forgot') await onSubmit(mode, cleanEmail, password)
     } catch (submitError) {
       setError(errorMessage(submitError, mode))
     } finally {
@@ -234,14 +256,14 @@ export function AuthDialog({
         </button>
         <div className="auth-brand-mark" aria-hidden="true">G</div>
         <p className="auth-eyebrow">GPT · independent chat</p>
-        <h1 id="auth-title">{mode === 'login' ? 'Welcome back' : 'Create your account'}</h1>
+        <h1 id="auth-title">{sent ? 'Check your email' : mode === 'forgot' ? 'Reset your password' : mode === 'login' ? 'Welcome back' : 'Create your account'}</h1>
         <p className="auth-description" id="auth-description">
-          {mode === 'login' ? 'Sign in to access your chats and settings across devices.' : 'Save your chats and preferences across devices.'}
+          {mode === 'forgot' ? 'Enter the email you used for password sign-in.' : requestLink ? 'Verify your email to set a password and start saving chats.' : mode === 'login' ? 'Sign in to access your chats and settings across devices.' : 'Save your chats and preferences across devices.'}
         </p>
 
         <div className="auth-mode-switch" role="tablist" aria-label="Choose an account action">
-          <button type="button" role="tab" aria-selected={mode === 'login'} onClick={() => { setMode('login'); setError('') }} data-testid="auth-mode-login">Sign in</button>
-          <button type="button" role="tab" aria-selected={mode === 'register'} onClick={() => { setMode('register'); setError('') }} data-testid="auth-mode-register">Create account</button>
+          <button type="button" role="tab" disabled={busy} aria-selected={mode === 'login'} onClick={() => switchMode('login')} data-testid="auth-mode-login">Sign in</button>
+          <button type="button" role="tab" disabled={busy} aria-selected={mode === 'register'} onClick={() => switchMode('register')} data-testid="auth-mode-register">Create account</button>
         </div>
 
         {mode === 'login' && googleConfig.clientId && googleConfig.nonce && (
@@ -267,12 +289,13 @@ export function AuthDialog({
             inputMode="email"
             maxLength={254}
             value={email}
-            onChange={(event) => { setEmail(event.target.value); setError('') }}
+            disabled={busy}
+            onChange={(event) => { setEmail(event.target.value); setError(''); setSent(false); setCooldown(0) }}
             aria-invalid={Boolean(error)}
             required
             data-testid="auth-email"
           />
-          <div className="auth-password-label">
+          {!requestLink && <><div className="auth-password-label">
             <label htmlFor="auth-password">Password</label>
             {mode === 'login' && <span>12+ characters</span>}
           </div>
@@ -290,9 +313,15 @@ export function AuthDialog({
             data-testid="auth-password"
           />
           {mode === 'register' && <p className="auth-field-hint">Choose a unique password with at least 12 characters. Keep it private.</p>}
+          {mode === 'login' && emailLinks && <button type="button" disabled={busy} className="auth-forgot" onClick={() => switchMode('forgot')}>Forgot password?</button>}
+          </>}
+          {sent && <p role="status" className="auth-notice">
+            {mode === 'forgot' ? 'If a password account exists, a reset link is on its way.' : 'If this email is available, a verification link is on its way.'}
+            {' '}Check your inbox and spam folder. Links expire in 15 minutes.
+          </p>}
           {error && <p className="auth-error" role="alert" aria-live="polite" data-testid="auth-error">{error}</p>}
-          <button className="auth-submit" type="submit" disabled={busy} data-testid="auth-submit">
-            {busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}
+          <button className="auth-submit" type="submit" disabled={busy || cooldown > 0} data-testid="auth-submit">
+            {busy ? 'Please wait…' : cooldown ? `Resend in ${cooldown}s` : sent ? 'Resend email' : requestLink ? (mode === 'forgot' ? 'Send reset link' : 'Send verification link') : mode === 'login' ? 'Sign in' : 'Create account'}
           </button>
         </form>
 

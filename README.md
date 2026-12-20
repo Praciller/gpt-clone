@@ -19,7 +19,7 @@ Product details: [About GPT Dream Chat](https://gpt.dreamlogsdata.com/about.html
 3. Use a chat’s menu to pin or archive it. Create a project from the sidebar and start a chat in that project.
 4. Open the profile menu and visit Account, Personalization, Appearance, Voice, and Usage. Set a nickname or custom instructions. The Temporary button is in the page’s upper-right corner; temporary chats never appear in history or search and expire after 24 hours.
 
-Create an account with a unique email/password to keep account chats and settings available across devices. Passwords must be 12–128 characters. Google sign-in appears when the deployment has a Google Identity Services client ID configured. Email ownership is not verified; no verification or password-reset email is sent, and self-service password reset is unavailable. Google and email accounts are not automatically linked. Signing in does not merge guest data; signing out returns this device to its existing guest session.
+Create an account with a unique email/password to keep account chats and settings available across devices. Passwords must be 12–128 characters. Google sign-in appears when the deployment has a Google Identity Services client ID configured. On the public site, choose **Sign up**, enter your email and follow the verification link to set your password. Use **Forgot password?** from the sign-in screen to recover access. Both links expire after 15 minutes. Google and email accounts are not automatically linked. Signing in does not merge guest data; signing out returns this device to its existing guest session.
 
 ## Features
 
@@ -49,7 +49,7 @@ To stop the local stack, run `docker compose down`. Conversation data remains in
 
 Guests use an anonymous, same-origin HttpOnly session cookie. Guest chats, profile fields, projects, and messages belong to that browser session; a session expires after 30 days without activity, and activity extends its deadline. Signing in creates a separate account workspace. It does not move, copy, or merge guest data. Signing out clears account sign-in on this device and returns to the prior guest session. Use synthetic prompts on a public instance and protect database backups.
 
-Account chats and profile preferences are stored by the service and follow the signed-in account across devices. Email/password sign-in does not verify email ownership and has no password reset flow. Choose a unique password that you do not use elsewhere. A Google account and an email/password account with the same email are separate identities; accounts are not automatically linked. Account deletion is handled by the service operator through the support email shown on the Google sign-in consent screen; individual chats can be deleted in the app. Protected database backups may retain deleted data until backup files are removed.
+Account chats and profile preferences are stored by the service and follow the signed-in account across devices. Resetting your password signs out every device on that email account and preserves your chat history and preferences. Choose a unique password that you do not use elsewhere. A Google account and an email/password account with the same email are separate identities; accounts are not automatically linked. Account deletion is handled by the service operator through the support email shown on the Google sign-in consent screen; individual chats can be deleted in the app. Protected database backups may retain deleted data until backup files are removed.
 
 Temporary chats are stored by the API while active. They never appear in history or search and are excluded from exports. They expire 24 hours after creation. Startup and hourly cleanup physically delete expired temporary rows, so physical removal can happen after expiry. Leaving Temporary mode does not bypass server-side expiry.
 
@@ -77,6 +77,18 @@ The browser and API share one origin. HttpOnly cookies identify the guest sessio
 - [ADR 0001 — PostgreSQL and a modular monolith](docs/adr/0001-postgres-modular-monolith.md)
 - [ADR 0002 — Session profile, projects, and chat organization](docs/adr/0002-profile-projects-and-chat-organization.md)
 - [ADR 0003 — Account authentication, device sessions and cross-device preferences](docs/adr/0003-account-authentication-and-preferences.md)
+- [ADR 0004 — Verified signup and password recovery](docs/adr/0004-email-recovery.md)
+
+### Test email locally
+
+The default offline demo allows direct registration without mail. Run the Mailpit overlay to enable the production verification flow with an isolated local inbox and no external provider. Install the browser dependencies under `tests` first.
+
+```sh
+docker compose -f compose.yaml -f compose.mail.yaml up --build -d --wait
+MAILPIT_URL=http://127.0.0.1:8025 npm --prefix tests test
+```
+
+Open [the local inbox](http://127.0.0.1:8025) for manual checks with synthetic addresses. In PowerShell set `$env:MAILPIT_URL='http://127.0.0.1:8025'` before running the tests and remove it afterwards. Run `docker compose up -d --wait --remove-orphans` to return to the default demo.
 
 ## Public CPU inference and request limits
 
@@ -90,11 +102,11 @@ For HTTPS staging on loopback, use the private model and Caddy overlays:
 docker compose -f compose.yaml -f compose.models.yaml -f compose.staging.yaml up --build -d --wait
 ```
 
-Staging is available at `https://localhost:18443`; its local certificate is not publicly trusted. Keep API, database, and model ports private. For public serving, set `APP_DOMAIN` and a strong `POSTGRES_PASSWORD` in an untracked `.env` file, point DNS at the VM, and use `compose.prod.yaml` to serve through Caddy on ports 80 and 443. Never place provider keys in browser code or commit `.env`.
+Staging is available at `https://localhost:18443`; its local certificate is not publicly trusted. Keep API, database, and model ports private. For public serving, set `APP_DOMAIN`, `RESEND_API_KEY` and a strong `POSTGRES_PASSWORD` in an untracked `.env` file, point DNS at the VM, and use `compose.prod.yaml` to serve through Caddy on ports 80 and 443. Never place provider keys in browser code or commit `.env`.
 
 ## Migrations and rollback
 
-Migration 002 adds bounded profile fields and conversation organization state while preserving existing titles and messages. New temporary chats expire after 24 hours; hourly and startup cleanup remove expired rows. Migration 003 adds account credentials and account preferences. Take a private PostgreSQL backup and restore-test it before rollback or migration changes.
+Migration 002 adds bounded profile fields and conversation organization state while preserving existing titles and messages. New temporary chats expire after 24 hours; hourly and startup cleanup remove expired rows. Migration 003 adds account credentials and account preferences. Migration 004 adds email verification timestamps, single-use link digests and daily mail counters. Take a private PostgreSQL backup and restore-test it before rollback or migration changes.
 
 Before serving an API version older than migration 002, remove temporary rows or keep that old version out of service. The old API does not filter temporary rows from conversation list and search, so it could expose temporary chats. Rolling back the schema can remove profile, project, and account data. See the [migration and rollback notes in ADR 0002](docs/adr/0002-profile-projects-and-chat-organization.md#migration-and-rollback).
 
@@ -141,7 +153,7 @@ The files are written to `docs/screenshots/gpt-settings-*.png`. Test counts are 
 - An API restart ends active streams; startup marks unfinished assistant responses as interrupted. Completed messages remain stored.
 - To make public serving private again, apply the staging overlay and remove the public DNS record separately if ending service. Preserve PostgreSQL and Caddy volumes; do not run `down --volumes` on a server.
 
-Set `APP_DOMAIN` and a strong `POSTGRES_PASSWORD` in an ignored `.env`, point DNS at the VM and apply the production overlay. Keep the existing Compose project name on upgrades so the PostgreSQL and model volumes stay attached.
+Set `APP_DOMAIN` and a strong `POSTGRES_PASSWORD` in an ignored `.env` and point DNS at the VM. Verify that domain in [Resend](https://resend.com/domains). Leave click tracking disabled to preserve link fragments. Set `RESEND_API_KEY` to a sending-only key restricted to that domain and apply the production overlay. The API uses `accounts@APP_DOMAIN` as the sender and caps delivery at `EMAIL_DAILY_LIMIT` (default 90 per UTC day). Keep the existing Compose project name on upgrades so the PostgreSQL and model volumes stay attached.
 
 ```sh
 docker compose -f compose.yaml -f compose.models.yaml -f compose.prod.yaml up --build -d --wait

@@ -8,9 +8,11 @@ export type AuthUser = {
   id: string
   email: string
   provider: 'email' | 'google'
+  emailVerified?: boolean
 }
 
 export type AuthBootstrap = {
+  emailLinks?: boolean
   user: AuthUser | null
   googleClientId: string | null
   googleNonce: string | null

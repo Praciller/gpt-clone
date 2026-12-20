@@ -15,6 +15,7 @@ class AccountContext:
     email: str
     provider: str
     workspace_id: str
+    email_verified: bool
 
 
 def normalized_email(value: str) -> str:
@@ -49,7 +50,8 @@ async def resolve_account_context(request: Request, config: Settings) -> Account
     async with request.app.state.pool.acquire() as connection:
         row = await connection.fetchrow(
             """
-            SELECT a.id AS account_id, a.email, a.provider, s.id AS workspace_id
+            SELECT a.id AS account_id, a.email, a.provider, s.id AS workspace_id,
+                   a.email_verified_at IS NOT NULL AS email_verified
             FROM account_auth_credentials c
             JOIN accounts a ON a.id = c.account_id
             JOIN sessions s ON s.account_id = a.id
@@ -64,6 +66,7 @@ async def resolve_account_context(request: Request, config: Settings) -> Account
         email=row["email"],
         provider=row["provider"],
         workspace_id=row["workspace_id"],
+        email_verified=row["email_verified"],
     )
     request.state.account_context = context
     return context

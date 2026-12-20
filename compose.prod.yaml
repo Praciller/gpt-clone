@@ -2,6 +2,11 @@ services:
   api:
     environment:
       COOKIE_SECURE: "true"
+      EMAIL_TRANSPORT: resend
+      EMAIL_PUBLIC_ORIGIN: https://${APP_DOMAIN}
+      EMAIL_FROM: GPT Dream Chat <accounts@${APP_DOMAIN}>
+      EMAIL_DAILY_LIMIT: ${EMAIL_DAILY_LIMIT:-90}
+      RESEND_API_KEY: ${RESEND_API_KEY:?Set a domain-scoped sending key}
 
   web:
     networks:

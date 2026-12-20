@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -78,6 +79,11 @@ class Settings:
     ip_live_tokens_per_day: int
     local_max_active_total: int
     local_max_active_per_model: int
+    mail_transport: str = "off"
+    mail_origin: str = ""
+    mail_from: str = ""
+    resend_key: str | None = field(default=None, repr=False)
+    mail_daily_limit: int = 90
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -194,7 +200,30 @@ class Settings:
             max_context_budget = min(max_context_budget, 3_500)
             max_output_tokens = min(max_output_tokens, 256)
 
+        mail_transport = os.getenv("EMAIL_TRANSPORT", "off").strip()
+        mail_origin = os.getenv("EMAIL_PUBLIC_ORIGIN", "").strip().rstrip("/")
+        mail_from = os.getenv("EMAIL_FROM", "").strip()
+        resend_key = _read_secret("RESEND_API_KEY")
+        if mail_transport not in {"off", "mailpit", "resend"}:
+            raise ValueError("Unknown EMAIL_TRANSPORT")
+        if mail_transport != "off":
+            origin = urlsplit(mail_origin)
+            if (not origin.hostname or origin.username or origin.password or origin.path
+                    or origin.query or origin.fragment or not mail_from):
+                raise ValueError("Set EMAIL_PUBLIC_ORIGIN and EMAIL_FROM")
+            if mail_transport == "resend" and (not resend_key or origin.scheme != "https"):
+                raise ValueError("Resend requires an API key and HTTPS origin")
+            if mail_transport == "mailpit" and (
+                mode != "demo" or origin.hostname not in {"localhost", "127.0.0.1"}
+                or origin.scheme != "http"
+            ):
+                raise ValueError("Mailpit is restricted to the local demo")
         return cls(
+            mail_transport=mail_transport,
+            mail_origin=mail_origin,
+            mail_from=mail_from,
+            resend_key=resend_key,
+            mail_daily_limit=_env_int("EMAIL_DAILY_LIMIT", 90, minimum=1, maximum=10000),
             database_url=os.getenv(
                 "DATABASE_URL", "postgresql://postgres:postgres@localhost:5432/luma_chat"
             ),

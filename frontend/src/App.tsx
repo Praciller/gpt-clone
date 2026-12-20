@@ -270,7 +270,7 @@ export default function App() {
   const [authBootstrap, setAuthBootstrap] = useState<AuthBootstrap | null>(null)
   const user = authBootstrap?.user ?? null
   const [authLoading, setAuthLoading] = useState(true)
-  const [authDialogOpen, setAuthDialogOpen] = useState(false)
+  const [authDialogOpen, setAuthDialogOpen] = useState(window.location.hash === '#sign-in')
   const [preferences, setPreferences] = useState<UserPreferences | null>(null)
   const [profile, setProfile] = useState<Profile | null>(null)
   const [usage, setUsage] = useState<Usage | null>(null)
@@ -1806,6 +1806,7 @@ export default function App() {
       {toast && <div className="toast" role="status" aria-live="polite">{toast}</div>}
     </div>
       {authDialogOpen && authBootstrap && !user && <AuthDialog
+        emailLinks={Boolean(authBootstrap.emailLinks)}
         isLight={resolvedTheme === 'light'}
         onClose={() => setAuthDialogOpen(false)}
         onContinueAsGuest={() => setAuthDialogOpen(false)}

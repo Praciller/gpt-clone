@@ -78,6 +78,14 @@ export const api = {
   clearWorkspace: () => { activeWorkspace = null },
   getSession: () => requestJson<Session>('/api/session'),
   getAuth: () => requestJson<AuthBootstrap>('/api/auth'),
+  requestEmailLink: (email: string, purpose: 'verify' | 'reset') =>
+    requestJson<void>('/api/auth/email/request', {
+      method: 'POST', body: JSON.stringify({ email, purpose }),
+    }),
+  confirmEmailLink: (token: string, purpose: 'verify' | 'reset', password: string) =>
+    requestJson<void>('/api/auth/email/confirm', {
+      method: 'POST', body: JSON.stringify({ token, purpose, password }),
+    }),
   register: (email: string, password: string) => requestJson<void>('/api/auth/register', {
     method: 'POST',
     body: JSON.stringify({ email, password }),

@@ -616,7 +616,7 @@ export function Settings({
                     <SettingsRow label="Email" description="The email address associated with this account">
                       <span className="settings-value" data-testid="settings-account-email">{user.email}</span>
                     </SettingsRow>
-                    <SettingsRow label="Sign-in method" description={user.provider === 'email' ? 'Email and password. Email ownership is not verified.' : 'Google sign-in'}>
+                    <SettingsRow label="Sign-in method" description={user.provider === 'email' ? (user.emailVerified ? 'Email and password. Email verified.' : 'Email and password. Email ownership is not verified.') : 'Google sign-in'}>
                       <span className="settings-value-badge" data-testid="settings-account-provider">{user.provider === 'email' ? 'Email and password' : 'Google'}</span>
                     </SettingsRow>
                   </>
@@ -652,7 +652,7 @@ export function Settings({
                   </SettingsRow>
                 )}
               </div>}
-              {user && <div className="settings-callout"><Icon name="info" size={17} /><p>Email ownership is not verified for email/password sign-in, and password reset is not available. Google and email accounts are not automatically linked, and guest history is not merged into an account.</p></div>}
+              {user && <div className="settings-callout"><Icon name="info" size={17} /><p>Google and email accounts are not automatically linked, and guest history is not merged into an account.</p></div>}
               {profileError && <ErrorNote>{profileError}</ErrorNote>}
               {profileNotice && <Notice>{profileNotice}</Notice>}
               {signOutError && <ErrorNote>{signOutError}</ErrorNote>}
@@ -901,7 +901,7 @@ export function Settings({
                 <details><summary>Is GPT affiliated with OpenAI?</summary><p>GPT is an independent chat application. It is not affiliated with or endorsed by OpenAI.</p></details>
                 <details><summary>How do I start a conversation?</summary><p>Return to the app, choose New chat, then enter a question. Enter sends the message; Shift + Enter adds a line break.</p></details>
                 <details><summary>How do accounts and guest sessions work?</summary><p>{user ? 'Your signed-in history and settings are available across devices. Guest data on this device stays separate; it is not merged into your account. Signing out returns to the guest session used on this device.' : 'This browser has an anonymous guest session. Its saved chats expire after 30 days of inactivity. Signing in creates a separate account history; guest chats are not merged.'} Temporary chats never appear in history or search, expire after 24 hours, and are physically purged during periodic cleanup. Temporary chat content is not included in exports.</p></details>
-                <details><summary>What should I know about sign-in?</summary><p>When Google sign-in is configured, use Google or sign in with an email address and password. Email ownership is not verified for email/password sign-in, password reset is not available, and Google and email accounts are not automatically linked.</p></details>
+                <details><summary>What should I know about sign-in?</summary><p>When Google sign-in is configured, use Google or sign in with an email address and password. Choose Forgot password on the sign-in screen to reset your email password when email delivery is enabled. Google and email accounts stay separate.</p></details>
                 <details><summary>How does voice privacy work?</summary><p>Dictation uses your browser’s speech-recognition service and may be processed by a service configured in your browser. GPT receives recognized text only after you send it. Read-aloud uses browser speech synthesis; voices and processing depend on your browser and device.</p></details>
                 <details><summary>How can I keep a copy of my chats?</summary><p>Use Data controls to download a JSON export for {user ? 'your account' : 'this guest session'}. The file may contain your conversation text, so keep it private.</p><button className="settings-text-action" type="button" onClick={() => jumpTo('data')}>Open data controls <span aria-hidden="true">↗</span></button></details>
                 <details><summary>Can I change what GPT calls me?</summary><p>Set a display name in Account or a nickname and custom instructions in Personalization.</p><button className="settings-text-action" type="button" onClick={() => jumpTo('personalization')}>Open personalization <span aria-hidden="true">↗</span></button></details>

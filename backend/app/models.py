@@ -172,6 +172,19 @@ class AuthCredentialsBody(BaseModel):
         return value
 
 
+class MailRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: StrictStr = Field(min_length=3, max_length=320)
+    purpose: Literal["verify", "reset"]
+
+
+class MailConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: StrictStr = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    purpose: Literal["verify", "reset"]
+    password: StrictStr = Field(min_length=12, max_length=128)
+
+
 class GoogleCredentialBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

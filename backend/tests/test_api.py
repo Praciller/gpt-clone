@@ -1175,7 +1175,7 @@ def test_migration_002_and_003_upgrade_existing_rows_and_rerun_safely(settings: 
             assert row["project_id"] is None
             assert row["temporary"] is False
             assert row["display_name"] == row["nickname"] == row["custom_instructions"] == ""
-            assert versions == 3
+            assert versions == 4
         finally:
             await pool.close()
             cleanup = await asyncpg.connect(settings.database_url)

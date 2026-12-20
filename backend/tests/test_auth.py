@@ -716,7 +716,7 @@ def test_migration_003_preserves_legacy_guest_rows_and_reruns_safely(
             assert row["nickname"] == "Guest"
             assert row["title"] == "Legacy chat"
             assert row["temporary"] is False
-            assert versions == 3
+            assert versions == 4
             assert "provider = 'email'" in email_index
         finally:
             await pool.close()
@@ -727,3 +727,57 @@ def test_migration_003_preserves_legacy_guest_rows_and_reruns_safely(
                 await cleanup.close()
 
     asyncio.run(run())
+
+
+def test_email_links_are_single_use_and_revoke_all_devices(
+    auth_client: TestClient, auth_settings: Settings, monkeypatch: pytest.MonkeyPatch
+):
+    settings = replace(auth_settings, mail_transport="mailpit", mail_origin="http://localhost")
+    captured = []
+
+    async def deliver(config, address, subject, text):
+        captured.append(text.split("http://localhost/account/email#")[1].splitlines()[0].split("=")[1])
+
+    monkeypatch.setattr("app.mail.deliver", deliver)
+    first = _password_body()
+    email = first["email"]
+    verify = {"email": email, "purpose": "verify"}
+    reset = {"email": email, "purpose": "reset"}
+    request = "/api/auth/email/request"
+    confirm = "/api/auth/email/confirm"
+    with TestClient(create_app(settings)) as a, TestClient(create_app(settings)) as b:
+        assert a.post("/api/auth/register", json=first).status_code == 403
+        missing = a.post(request, json=reset)
+        assert missing.status_code == 204 and not captured
+        assert a.post(request, json=verify).status_code == 204
+        assert a.post(request, json=verify).status_code == 204
+        assert len(captured) == 1
+        assert a.post("/api/auth/login", json=first).status_code == 401
+        body = {"purpose": "verify", "token": captured[0], "password": first["password"]}
+        assert a.post(confirm, json={**body, "purpose": "reset"}).status_code == 400
+        assert a.post(confirm, json={**body, "password": "short"}).status_code == 422
+        assert a.post(confirm, json=body).status_code == 204
+        assert a.post(confirm, json=body).status_code == 400
+        for device in (a, b):
+            assert device.post("/api/auth/login", json=first).status_code == 204
+        user = a.get("/api/auth").json()["user"]
+        assert user["emailVerified"] is True
+        assert a.post(request, json=verify).status_code == 204
+        assert len(captured) == 1
+        found = b.post(request, json=reset)
+        assert (found.status_code, found.content) == (missing.status_code, missing.content)
+        assert len(captured) == 2
+        change = {"purpose": "reset", "token": captured[-1], "password": "another-test-passphrase"}
+        _db_execute(settings, "UPDATE email_links SET expires_at=NOW() WHERE email=$1", email)
+        assert a.post(confirm, json=change).status_code == 400
+        assert b.get("/api/auth").json()["user"] == user
+        _db_execute(settings, "UPDATE email_links SET created_at=NOW()-INTERVAL '2 minutes' WHERE email=$1", email)
+        assert b.post(request, json=reset).status_code == 204
+        change["token"] = captured[-1]
+        assert a.post(confirm, json=change).status_code == 204
+        assert b.post(confirm, json=change).status_code == 400
+        for device in (a, b):
+            assert device.get("/api/auth").json()["user"] is None
+        assert b.post("/api/auth/login", json=first).status_code == 401
+        assert b.post("/api/auth/login", json={**first, "password": change["password"]}).status_code == 204
+        assert b.get("/api/auth").json()["user"] == user

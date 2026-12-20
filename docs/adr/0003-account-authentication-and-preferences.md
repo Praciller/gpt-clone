@@ -1,5 +1,7 @@
 # ADR 0003: Account authentication and cross-device workspaces
 
+> [ADR 0004](0004-email-recovery.md) supersedes the original email registration and recovery policy for deployments with mail enabled.
+
 - Status: accepted
 - Date: 2026-12-19
 

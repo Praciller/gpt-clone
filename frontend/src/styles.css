@@ -485,3 +485,8 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 
 .image-receipt { display: block; margin-bottom: 4px; color: var(--muted); font-size: 12px; }
 .composer-model-selector .model-button span { max-width: min(31vw, 175px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+@media (max-width: 480px) {
+  .composer { flex-wrap: wrap; row-gap: 0; padding: 5px 9px 8px; border-radius: 22px; }
+  .composer textarea { order: -1; flex: 0 0 100%; padding-inline: 7px; font-size: 16px; }
+  .composer-right { margin-left: auto; }
+}

@@ -78,6 +78,7 @@ export function Composer({
   onToggleModel,
   voicePanelOpen,
   onToggleVoicePanel,
+  onLiveVoice,
   onToggleVoice,
   listening,
   voiceAvailable,
@@ -111,6 +112,7 @@ export function Composer({
   onToggleModel: () => void
   voicePanelOpen: boolean
   onToggleVoicePanel: () => void
+  onLiveVoice?: () => void
   onToggleVoice: () => void
   listening: boolean
   voiceAvailable: boolean
@@ -190,7 +192,12 @@ export function Composer({
             <button className="icon-button stop-button" type="button" aria-label="Stop response" onClick={onStop} data-testid="stop-button"><Icon name="stop" size={17} /></button>
           ) : <>
             <button className={`icon-button voice-button ${listening ? 'is-listening' : ''}`} type="button" aria-label={listening ? 'Stop voice dictation' : 'Start voice dictation'} title="Dictate a message" onClick={voiceAvailable ? onVoice : onToggleVoicePanel}><Icon name="mic" size={18} /></button>
-            <button data-popover-root className={`send-button ${canSend ? 'is-ready' : 'is-waveform'}`} type="button" aria-label={canSend ? 'Send message' : 'Open voice tools'} title={canSend ? 'Send message' : 'Open voice tools'} onClick={canSend ? onSubmit : onToggleVoicePanel} data-testid="send-button"><Icon name={canSend ? 'send' : 'waveform'} size={17} /></button>
+            <button data-popover-root className={`send-button ${canSend ? 'is-ready' : 'is-waveform'}`} type="button"
+              aria-label={canSend ? 'Send message' : onLiveVoice ? 'Open voice mode' : 'Open voice tools'}
+              title={canSend ? 'Send message' : onLiveVoice ? 'Voice mode · ไทย / English' : 'Open voice tools'}
+              onClick={canSend ? onSubmit : onLiveVoice ?? onToggleVoicePanel} data-testid="send-button">
+              <Icon name={canSend ? 'send' : 'waveform'} size={17} />
+            </button>
           </>}
         </div>
         {voicePanelOpen && <div className="voice-panel" data-popover-root role="dialog" aria-label="Voice tools">

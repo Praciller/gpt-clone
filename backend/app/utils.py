@@ -7,7 +7,7 @@ import re
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
-from fastapi import Request
+from starlette.requests import HTTPConnection
 
 from app.config import Settings
 from app.models import TurnBody
@@ -19,7 +19,7 @@ def utc_iso(value: datetime) -> str:
     return value.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def client_ip_key(request: Request, settings: Settings) -> str:
+def client_ip_key(request: HTTPConnection, settings: Settings) -> str:
     candidate: str | None = None
     if settings.trust_proxy_headers:
         forwarded = request.headers.get("x-forwarded-for", "")

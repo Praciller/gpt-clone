@@ -1,0 +1,38 @@
+.live-call { text-align: center; padding-top: 6px; }
+.live-call strong, .live-call small { display: block; }
+.live-call strong { font-size: 19px; font-weight: 550; }
+.live-call small { margin: 5px 0; font-variant-numeric: tabular-nums; color: var(--muted); }
+.live-orb {
+  width: clamp(80px, 18dvh, 154px); aspect-ratio: 1; margin: 18px auto 24px;
+  border-radius: 50%; box-shadow: 0 0 36px #2aaeed26, inset 0 -12px 28px #18296745;
+  background: radial-gradient(ellipse at 22% 15%, #fff 3%, #dbf9ff 23%, transparent 55%),
+    radial-gradient(ellipse at 88% 65%, #5eead4, transparent 54%), linear-gradient(160deg, #c5edff, #55aeff 58%, #134fc3);
+}
+.live-orb[data-status=Muted] { filter: grayscale(1); }
+@media (prefers-reduced-motion: no-preference) {
+  .live-orb[data-status=Listening] { animation: live-pulse 2s ease-in-out infinite alternate; }
+  .live-orb[data-status=Speaking] { animation: live-pulse .5s ease-in-out infinite alternate; }
+  @keyframes live-pulse { to { transform: scale(.91) rotate(25deg); box-shadow: 0 0 0 12px #49ade51a; } }
+}
+.live-language, .live-controls, .live-call button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.live-call button { border: none; background: transparent; border-radius: 30px; padding: 10px 18px; font-size: 14px; cursor: pointer; color: var(--text); }
+.live-call button:hover { opacity: .85; }
+.live-call button:disabled { opacity: .5; cursor: default; }
+.live-language { border-radius: 22px; padding: 3px; background: var(--panel); margin: 16px 0 2px; }
+.live-language button { padding: 6px 18px; }
+.live-language button[aria-pressed=true] { background: var(--accent); color: var(--accent-text); }
+.live-controls button { background: var(--raised-hover); }
+.live-call p.live-notice, .live-call button.live-tools { font-size: 12px; color: var(--muted); }
+.live-call button.live-start { background: var(--accent); color: var(--accent-text); width: 100%; min-height: 44px; font-weight: 600; }
+.live-call button.live-tools { margin: 6px auto -8px; text-decoration: underline; }
+.live-controls { gap: 16px; margin-top: 8px; }
+.live-controls button { min-height: 48px; }
+.live-controls button[aria-pressed=true] { background: var(--accent); color: var(--accent-text); }
+.live-controls button.live-end { background: #ce3434; color: white; }
+.live-captions { height: clamp(104px, 24dvh, 230px); overflow: auto; margin-top: 20px; overflow-wrap: anywhere; }
+.live-captions p:has(b) { text-align: left; color: var(--text); font-size: 16px; }
+.live-captions b { display: block; font-size: 12px; color: var(--muted); }
+@media (max-height: 700px) {
+  .live-orb { width: 76px; margin: 6px auto 12px; }
+  .live-call p { margin-bottom: 10px; }
+}

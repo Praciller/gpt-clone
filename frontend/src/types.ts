@@ -3,6 +3,7 @@ export type Session = {
   model: string
   models: string[]
   geminiModel?: string
+  liveVoice?: boolean
   openRouter?: Record<string, { image: boolean }>
 }
 

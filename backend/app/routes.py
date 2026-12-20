@@ -158,6 +158,7 @@ def register_routes(app: FastAPI, config: Settings) -> None:
             "mode": config.chat_mode,
             "model": config.primary_model,
             "models": config.model_ids,
+            **({"liveVoice": True} if config.voice_target else {}),
             **({"geminiModel": gemini} if gemini else {}),
             **({"openRouter": router_models} if router_models else {}),
         }

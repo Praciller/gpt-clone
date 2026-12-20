@@ -18,6 +18,7 @@ from app.errors import ApiError
 from app.providers import DemoProvider, LiveProvider, create_provider
 from app.routes import register_routes
 from app.utils import normalize_origin
+from app.voice import voice_call
 
 logger = logging.getLogger("luma.api")
 MIGRATIONS = Path(__file__).resolve().parent.parent / "migrations"
@@ -49,6 +50,7 @@ def create_app(
             app.state.settings = config
             app.state.provider = provider_factory(config)
             app.state.active_turns = {}
+            app.state.voice_calls = set()
             app.state.argon2_semaphore = asyncio.Semaphore(2)
             app.state.model_semaphores = {
                 target.id: asyncio.Semaphore(
@@ -148,6 +150,7 @@ def create_app(
         return JSONResponse(status_code=500, content={"detail": "Internal server error."})
 
     register_routes(app, config)
+    app.add_api_websocket_route("/api/voice", voice_call)
     return app
 
 

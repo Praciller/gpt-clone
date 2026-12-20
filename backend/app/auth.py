@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from email_validator import EmailNotValidError, validate_email
 from fastapi import HTTPException, Request
+from starlette.requests import HTTPConnection
 
 from app.config import Settings
 
@@ -37,7 +38,7 @@ def token_hash(token: str) -> bytes:
     return hashlib.sha256(token.encode("utf-8")).digest()
 
 
-async def resolve_account_context(request: Request, config: Settings) -> AccountContext | None:
+async def resolve_account_context(request: HTTPConnection, config: Settings) -> AccountContext | None:
     if getattr(request.state, "account_context_loaded", False):
         return request.state.account_context
 

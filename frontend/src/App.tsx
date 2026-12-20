@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { api, ApiError, broadcastAuthChange, readEventStream } from './api'
 import { GoogleNotice, PluginDialog } from './ChatDialogs'
+import { VoiceMode } from './VoiceMode'
 import type { Plugin } from './plugins'
 import { type DraftAttachment, preparePdf, prepareImage, appendTextAttachment, LIVE_INPUT_BYTE_LIMIT } from './attachments'
 import { useConversationDrafts } from './useConversationDrafts'
@@ -310,6 +311,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('')
   const searchInputRef = useRef<HTMLInputElement>(null)
   const [openPopover, setOpenPopover] = useState<string | null>(null)
+  const [inCall, setInCall] = useState(false)
   const [dialog, setDialog] = useState<DialogState>(null)
   const [dialogValue, setDialogValue] = useState('')
   const [themeChoice, setThemeChoice] = useState<ThemeChoice>(() => {
@@ -680,6 +682,7 @@ export default function App() {
 
   useEffect(() => {
     const onGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setSidebarOpen(true)
@@ -1367,6 +1370,11 @@ export default function App() {
 
   const currentTitle = isTemporaryConversation ? 'Temporary chat' : conversations.find((item) => item.id === activeConversationId)?.title
   const availableModels = session?.models?.length ? session.models : session ? [session.model] : []
+  const openLiveVoice = session?.liveVoice && voiceInputEnabled && !isListening ? () => {
+    setOpenPopover(null)
+    window.speechSynthesis?.cancel()
+    setInCall(true)
+  } : undefined
   const currentModel = selectedModel || session?.model || 'GPT'
   const needsGemini = session?.geminiModel && currentModel !== session.geminiModel && (attached?.pdf || (attached?.image && !session.openRouter?.[currentModel]?.image))
   const routerNotice = currentModel === session?.geminiModel
@@ -1738,6 +1746,7 @@ export default function App() {
                 modelOpen={openPopover === 'model'}
                 onToggleModel={() => setOpenPopover((value) => value === 'model' ? null : 'model')}
                 voicePanelOpen={openPopover === 'voice'}
+                onLiveVoice={openLiveVoice}
                 onToggleVoicePanel={() => setOpenPopover((value) => value === 'voice' ? null : 'voice')}
                 onToggleVoice={toggleVoice}
                 onSpeakLatest={speakLatestResponse}
@@ -1785,6 +1794,7 @@ export default function App() {
                   modelOpen={openPopover === 'model'}
                   onToggleModel={() => setOpenPopover((value) => value === 'model' ? null : 'model')}
                   voicePanelOpen={openPopover === 'voice'}
+                  onLiveVoice={openLiveVoice}
                   onToggleVoicePanel={() => setOpenPopover((value) => value === 'voice' ? null : 'voice')}
                   onToggleVoice={toggleVoice}
                   onSpeakLatest={speakLatestResponse}
@@ -1808,6 +1818,8 @@ export default function App() {
         )}
       </main>
 
+      {inCall && <VoiceMode workspace={user?.id ?? 'guest'} close={() => setInCall(false)}
+        tools={() => { setInCall(false); setOpenPopover('voice') }} />}
       {pendingGoogle && <GoogleNotice close={() => setPendingGoogle(null)} accept={() => {
         acceptedGoogle.current = true
         setPendingGoogle(null)

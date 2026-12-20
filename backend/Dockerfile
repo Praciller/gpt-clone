@@ -34,4 +34,4 @@ CMD ["pytest", "-q"]
 
 FROM base AS runtime
 USER 10001:10001
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--ws", "websockets-sansio", "--ws-max-size", "4096", "--ws-max-queue", "8", "--ws-per-message-deflate", "false"]

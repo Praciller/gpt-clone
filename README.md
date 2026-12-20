@@ -30,7 +30,7 @@ Create an account with a unique email/password to keep account chats and setting
 - **Accounts:** Google or email/password sign-in, with account conversations and preferences available across devices.
 - **Temporary chats:** absent from history, search, and exports, with a 24-hour expiry.
 - **Personalization:** editable display name, nickname, and up to 300 characters of custom instructions.
-- **Voice tools:** browser speech recognition for dictation and browser speech synthesis for reading responses aloud.
+- **Voice mode** streams two-way Thai or English audio through Gemini Live, with live captions, mute, interruption and hang-up. Browser dictation and read-aloud are also available.
 - **Data controls:** export account or guest session data as JSON, restore or delete archived chats, and erase a guest session after confirmation.
 - **Usage:** per-model request and reserved-token usage for the current live session; demo mode has no metered usage.
 
@@ -98,6 +98,12 @@ Open [the local inbox](http://127.0.0.1:8025) for manual checks with synthetic a
 ## Public CPU inference and request limits
 
 The live configuration runs Qwen3-1.7B and Qwen3-0.6B GGUF models through the OpenAI-compatible llama.cpp API. Model servers are private Compose services. Input context is limited to 3,500 bytes and output to 256 tokens. The local servers handle one generation per model and two total generations at once. Model errors do not trigger automatic retries or a model change.
+
+#### Live voice calls
+
+With an empty composer, press the waveform, choose ไทย or English, confirm the notice and allow the microphone. Try asking “สองบวกสามเท่ากับเท่าไหร่” followed by “แล้วบวกอีกสองล่ะ”. You can interrupt the answer. Use headphones to reduce echo. Switching tabs ends the call. The separate microphone icon still dictates into the draft.
+
+Set `GEMINI_LIVE_ENABLED=true` and a server-side `GEMINI_API_KEY` from an unbilled project in the live overlay. Use HTTPS. Voice is off by default, including in demo mode. Google receives audio and can review free-tier content. The app keeps quota counters only. Calls start without chat history and cannot be resumed. See the [voice architecture and release checks](docs/adr/0006-live-voice.md).
 
 #### Optional Gemini and public plugins
 

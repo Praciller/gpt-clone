@@ -117,6 +117,7 @@ class Settings:
     mail_from: str = ""
     resend_key: str | None = field(default=None, repr=False)
     mail_daily_limit: int = 90
+    voice_target: ModelTarget | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -265,7 +266,19 @@ class Settings:
                 or origin.scheme != "http"
             ):
                 raise ValueError("Mailpit is restricted to the local demo")
+        voice_target = None
+        if mode == "live" and _env_bool("GEMINI_LIVE_ENABLED", False):
+            key = _read_secret("GEMINI_API_KEY")
+            if not key:
+                raise ValueError("GEMINI_API_KEY is required for Gemini Live")
+            voice_target = ModelTarget(
+                id="gemini-live-1", provider="google_ai_studio", api_key=key,
+                base_url="wss://generativelanguage.googleapis.com/ws/"
+                         "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+                api_style="live", timeout_seconds=180, disable_thinking=False,
+            )
         return cls(
+            voice_target=voice_target,
             mail_transport=mail_transport,
             mail_origin=mail_origin,
             mail_from=mail_from,

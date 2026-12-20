@@ -22,6 +22,7 @@ async function installMockApi(page: Page, options: {
   await page.addInitScript(({ geminiModel, openRouter, limit, delayedStream, createDelayMs, limitDelayMs, stopDelayMs, sessionDelayMs, sseModelLimit, hangAfterTerminal, seedConversations, googleConfigured, authUser }) => {
     const config = {
       mode: 'live',
+      liveVoice: Boolean(geminiModel),
       model: 'Qwen3-1.7B',
       models: ['Qwen3-1.7B', 'Qwen3-0.6B', ...Object.keys(openRouter ?? {}), ...(geminiModel ? [geminiModel] : [])],
       geminiModel,
@@ -726,6 +727,7 @@ test('PDF upload needs a capable model and consent before sending anything', asy
   await expect(page.getByText('Choose Gemini or remove the PDF.')).toBeVisible()
   await page.getByRole('button', { name: 'Use Gemini' }).click()
   await page.getByTestId('send-button').click()
+  await expect(page.getByRole('checkbox', { name: /Keep this file/ })).toBeChecked()
   await page.getByRole('button', { name: 'Cancel' }).click()
   await expect(page.getByTestId('composer-input')).toHaveValue('What is in the report?')
   expect(await turnRequests(page)).toHaveLength(0)
@@ -735,6 +737,14 @@ test('PDF upload needs a capable model and consent before sending anything', asy
   const [turn] = await turnRequests(page)
   expect(turn.model).toBe(geminiModel)
   expect(turn.geminiConsent).toBe(true)
+  expect(turn.keepForVoice).toBe(true)
   expect(turn.pdf).toMatch(/^data:application\/pdf;base64,/)
   expect(turn.image).toBeUndefined()
+  await expect(page.getByTestId('stop-button')).toHaveCount(0)
+  await addPdf('%PDF-1.4\nOne time\n%%EOF')
+  await page.getByTestId('send-button').click()
+  await page.getByRole('checkbox', { name: /Keep this file/ }).uncheck()
+  await page.getByRole('button', { name: 'Agree and send' }).click()
+  await expect.poll(async () => (await turnRequests(page)).length).toBe(2)
+  expect((await turnRequests(page))[1].keepForVoice).toBeUndefined()
 })

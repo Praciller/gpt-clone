@@ -29,6 +29,7 @@ from app.models import (
     TurnBody,
     UpdateConversationBody,
 )
+from app.voice_files import retain_file
 from app.quotas import (
     RETRY_MINUTE_SECONDS,
     local_token_estimate as _local_token_estimate,
@@ -203,8 +204,9 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                 raise HTTPException(status_code=404, detail="Conversation not found.")
             messages = await connection.fetch(
                 """
-                SELECT id, role, content, status, created_at, model, had_image, had_pdf
-                FROM messages
+                SELECT id, role, content, status, created_at, model, had_image, had_pdf,
+                       f.expires_at AS voice_until
+                FROM messages m LEFT JOIN voice_files f ON f.message_id=m.id AND f.expires_at>NOW()
                 WHERE conversation_id = $1
                 ORDER BY sequence
                 """,
@@ -222,6 +224,7 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                     "model": row["model"],
                     **({"hadImage": True} if row["had_image"] else {}),
                     **({"hadPdf": True} if row["had_pdf"] else {}),
+                    **({"voiceFileUntil": _utc_iso(row["voice_until"])} if row["voice_until"] else {}),
                 }
                 for row in messages
             ],
@@ -317,6 +320,10 @@ def register_routes(app: FastAPI, config: Settings) -> None:
             raise HTTPException(status_code=422, detail="That model is not available.")
         requested_target = config.target_for(requested_model)
         uses_gemini = requested_target and requested_target.provider == "google_ai_studio"
+        if body.keep_for_voice and not (
+            uses_gemini and config.voice_target and (body.image or body.pdf) and not body.regenerate
+        ):
+            raise HTTPException(422, "Voice reuse requires a Gemini file upload and live voice.")
         if body.pdf and not uses_gemini:
             raise HTTPException(status_code=422, detail="Choose Gemini to send a PDF.")
         if uses_gemini and not body.gemini_consent:
@@ -627,6 +634,12 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                                                 body.image is not None,
                                                 body.pdf is not None,
                                             )
+                                            if body.keep_for_voice:
+                                                await retain_file(
+                                                    connection, session_id, user_message_id,
+                                                    body.image or body.pdf,
+                                                    conversation["temporary_expires_at"],
+                                                )
                                             await connection.execute(
                                                 """
                                                 INSERT INTO messages

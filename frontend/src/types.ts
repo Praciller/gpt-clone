@@ -69,6 +69,7 @@ export type Conversation = ConversationSummary & {
 }
 
 export type Message = {
+  voiceFileUntil?: string
   hadPdf?: boolean
   hadImage?: boolean
   id: string

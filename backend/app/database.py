@@ -51,6 +51,7 @@ async def run_migrations(pool: asyncpg.Pool, migration_dir: Path) -> None:
 
 
 async def purge_expired_data(connection: asyncpg.Connection) -> None:
+    await connection.execute("DELETE FROM voice_files WHERE expires_at <= NOW()")
     await connection.execute("DELETE FROM email_links WHERE expires_at <= NOW()")
     await connection.execute("DELETE FROM mail_usage WHERE day < CURRENT_DATE - 7")
     await connection.execute(

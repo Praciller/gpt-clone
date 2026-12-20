@@ -1194,7 +1194,7 @@ def test_migration_002_and_003_upgrade_existing_rows_and_rerun_safely(settings: 
             assert row["project_id"] is None
             assert row["temporary"] is False
             assert row["display_name"] == row["nickname"] == row["custom_instructions"] == ""
-            assert versions == 6
+            assert versions == 7
         finally:
             await pool.close()
             cleanup = await asyncpg.connect(settings.database_url)
@@ -1285,12 +1285,14 @@ def test_gemini_upload_consent_stream_and_persistence(settings, monkeypatch):
     _clear_live_usage(settings.database_url)
     monkeypatch.setenv("AI_PROVIDER", "local")
     monkeypatch.setenv("GEMINI_VISION_ENABLED", "true")
+    monkeypatch.setenv("GEMINI_LIVE_ENABLED", "true")
     assert Settings.from_env().model_ids == ["GPT Demo"]
     monkeypatch.setenv("CHAT_MODE", "live")
     monkeypatch.setenv("GEMINI_API_KEY", str(uuid4()))
-    target = Settings.from_env().targets[-1]
+    configured = Settings.from_env()
+    target = configured.targets[-1]
     live = _live_settings(settings)
-    live = replace(live, targets=live.targets + (target,))
+    live = replace(live, targets=live.targets + (target,), voice_target=configured.voice_target)
     captured = []
 
     def respond(request):
@@ -1331,17 +1333,25 @@ def test_gemini_upload_consent_stream_and_persistence(settings, monkeypatch):
         assert send(pdf="https://example.com/example.pdf").status_code == 422
         assert send(pdf=doc[:-5]).status_code == 422
         assert send(image=image).status_code == 422
+        assert send(keepForVoice=True, pdf=None).status_code == 422
         assert not captured
+        turn["keepForVoice"] = True
         events = _events(send())
         assert events[-1]["type"] == "completed" and "internal" not in str(events)
         assert captured[0]["contents"][-1]["parts"][0]["inlineData"]["mimeType"] == "application/pdf"
-        assert send(pdf=None).status_code == 409
-        assert send(clientTurnId=str(uuid4()), pdf=None, regenerate=True, content=None).status_code == 409
+        assert send(pdf=None, keepForVoice=False).status_code == 409
+        assert send(clientTurnId=str(uuid4()), pdf=None, regenerate=True, content=None, keepForVoice=False).status_code == 409
+        assert send(keepForVoice=False).status_code == 409
+        assert send().status_code == 200
+        assert len(captured) == 1
+        turn.pop("keepForVoice")
         assert _events(send(clientTurnId=str(uuid4()), pdf=None, image=image))[-1]["type"] == "completed"
         assert captured[1]["contents"][-1]["parts"][0]["inlineData"]["mimeType"] == "image/jpeg"
         assert "inlineData" not in json.dumps(captured[1]["contents"][:-1])
         saved = client.get(path)
         assert saved.json()["messages"][0]["hadPdf"] and doc not in saved.text and image not in saved.text
+        assert saved.json()["messages"][0]["voiceFileUntil"]
+        assert "voiceFileUntil" not in saved.json()["messages"][2]
         assert _events(send(clientTurnId=str(uuid4()), pdf=None))[-1]["type"] == "failed"
         limited = _events(send(clientTurnId=str(uuid4()), pdf=None))[-1]
         assert limited["type"] == "failed" and limited["scope"] == "model" and limited["model"] == target.id

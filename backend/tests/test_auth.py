@@ -716,7 +716,7 @@ def test_migration_003_preserves_legacy_guest_rows_and_reruns_safely(
             assert row["nickname"] == "Guest"
             assert row["title"] == "Legacy chat"
             assert row["temporary"] is False
-            assert versions == 6
+            assert versions == 7
             assert "provider = 'email'" in email_index
         finally:
             await pool.close()

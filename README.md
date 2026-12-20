@@ -109,7 +109,7 @@ Set `GEMINI_LIVE_ENABLED=true` and a server-side `GEMINI_API_KEY` from an unbill
 
 Enable Gemini 3.5 Flash-Lite only on an unbilled [Google AI Studio](https://aistudio.google.com/api-keys) project. Set `GEMINI_VISION_ENABLED=true` and `GEMINI_API_KEY` in the server environment. Never attach billing to this key's project for the free deployment. The app cannot detect a later billing change. Check [Google's terms](https://ai.google.dev/gemini-api/terms), [available regions](https://ai.google.dev/gemini-api/docs/available-regions) and [pricing](https://ai.google.dev/gemini-api/docs/pricing) before enabling it. This professional demo uses self-attestation for adults in eligible regions. It does not verify age or geolocation.
 
-The first Gemini send on a page asks for confirmation. Google receives the prompt, relevant text history, applicable instructions and any uploaded document. Google can review and use free-tier input and output to improve products. Only use public or synthetic files. Image and PDF bytes stay out of conversation history. Text, extracted answers and a file-type flag persist. Retry by attaching the original again. The server checks format and size, then Google parses the document. A malformed, encrypted or complex document may be rejected. Usage counters reserve estimates, including a fixed PDF allowance, and do not measure provider billing.
+The first Gemini send on a page asks for confirmation. With live voice enabled, each Gemini upload also asks whether to keep the file for voice. Google receives the prompt, relevant text history, applicable instructions and any uploaded document. Google can review and use free-tier input and output to improve products. Only use public or synthetic files. Leave **Keep this file for Voice Mode** checked to reuse it in the same chat for up to 24 hours, or uncheck for one reply. Open Voice Mode after sending or reloading. The newest available image and PDF are preselected, and you can change or skip either. The image goes to Live on connection. Document questions use a separate Gemini reader on demand, up to four reads per call. Files sent before this feature, expired files and one-time uploads require reattachment. Text and answers remain in the chat. See [file handling and limits](docs/adr/0007-voice-files.md). The server checks format and size, then Google parses the document. A malformed, encrypted or complex document may be rejected. Usage counters reserve estimates, including a fixed PDF allowance, and do not measure provider billing.
 
 The GitHub and Wikipedia plugins fetch public metadata or article introductions directly in the browser without OAuth, private repository access or write permissions. The lookup goes to the chosen source. Users can inspect it before adding it as text to their next prompt. These services can throttle requests independently. See [ADR 0005](docs/adr/0005-multimodal-input.md).
 
@@ -204,7 +204,7 @@ Create a private backup and restore-test it in a separate database before relyin
 
 ```sh
 umask 077
-docker compose exec -T db pg_dump -U chatgpt chatgpt > backup.sql
+docker compose exec -T db pg_dump --exclude-table-data=voice_files -U chatgpt chatgpt > backup.sql
 docker compose exec -T db createdb -U chatgpt gpt_restore_check
 docker compose exec -T db psql -v ON_ERROR_STOP=1 -U chatgpt -d gpt_restore_check < backup.sql
 docker compose exec -T db dropdb -U chatgpt gpt_restore_check

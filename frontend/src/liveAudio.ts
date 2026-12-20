@@ -2,6 +2,8 @@ export type VoiceDestination = {
   conversationId: string | null
   temporary: boolean
   projectId: string | null
+  imageMessageId?: string
+  pdfMessageId?: string
 }
 
 type CallEvents = {
@@ -9,6 +11,7 @@ type CallEvents = {
   ended: () => void
   ready: (seconds: number) => void
   speaking: (value: boolean) => void
+  reading: (value: boolean) => void
   caption: (role: 'input' | 'output', text: string) => void
   error: (message: string) => void
 }
@@ -16,6 +19,7 @@ type CallEvents = {
 const reasons: Record<number, string> = {
   4401: 'Your session changed. Reload the page to continue.',
   4404: 'This chat is unavailable. Reload and select another chat.',
+  4410: 'A file expired or is unavailable. Deselect it or reload this chat.',
   4413: 'Chat or transcript limit reached. Start a new chat to continue.',
   4408: 'Time’s up. Start another call to keep talking.',
   4423: 'Voice is busy. End any other call or try again shortly.',
@@ -95,7 +99,14 @@ export class LiveAudio {
             capture.connect(ctx.destination) // Processor emits silence locally, never microphone audio.
             this.events.ready(event.seconds)
             break
+          case 'readingPdf':
+            this.events.reading(true)
+            break
+          case 'pdfDone':
+            this.events.reading(false)
+            break
           case 'interrupted':
+            this.events.reading(false)
             this.flush()
             this.events.speaking(false)
             break

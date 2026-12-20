@@ -1,4 +1,13 @@
 .live-call { text-align: center; padding-top: 6px; }
+.voice-keep { display: flex; gap: 10px; padding: 12px; font-size: 14px; background: var(--panel); border-radius: 14px; }
+.chat-modal .voice-keep input { width: 18px; height: 18px; margin: 1px 0; flex-shrink: 0; accent-color: var(--accent); }
+.voice-keep small { display: block; margin-top: 4px; color: var(--muted); line-height: 1.45; }
+.live-call:has(.voice-sources) .live-orb { width: 64px; margin: 4px auto 10px; }
+.voice-sources { text-align: left; margin-top: 12px; }
+.voice-sources small { line-height: 1.45; font-size: 12px; }
+.voice-source { display: flex; align-items: center; gap: 8px; font-size: 13px; margin: 6px 0; }
+.voice-source span { flex: 0 0 52px; }
+.voice-source select { flex: 1; min-width: 0; padding: 8px; color: var(--text); background: var(--panel); border-radius: 10px; border: 1px solid var(--line-strong); }
 .live-call strong, .live-call small { display: block; }
 .live-call strong { font-size: 19px; font-weight: 550; }
 .live-call small { margin: 5px 0; font-variant-numeric: tabular-nums; color: var(--muted); }

@@ -42,6 +42,7 @@ def request_hash(body: TurnBody, requested_model: str) -> str:
         "content": body.content,
         "model": requested_model,
         "regenerate": body.regenerate,
+        **({"keepForVoice": True} if body.keep_for_voice else {}),
         **({"image": body.image} if body.image else {}),
         **({"pdf": body.pdf} if body.pdf else {}),
     }

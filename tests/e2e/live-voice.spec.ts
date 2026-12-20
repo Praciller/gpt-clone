@@ -86,3 +86,34 @@ test('continuous Thai conversation supports interruption, mute and hang up on mo
   await expect(page.getByTestId('user-message')).toHaveCount(1)
   await expect(page.getByTestId('assistant-message')).toContainText('interrupted')
 })
+
+test('voice includes only selected, unexpired message IDs and shows PDF progress', async ({ page }) => {
+  const until = new Date(Date.now() + 3600000).toISOString()
+  const messages = [
+    { id: 'old', hadImage: true, content: 'Old photo' },
+    { id: 'a', hadImage: true, content: 'Sky' },
+    { id: 'b', hadImage: true, content: 'Bridge' },
+    { id: 'c', hadPdf: true, content: 'Invoice' },
+  ].map(m => ({ ...m, role: 'user', status: 'completed', voiceFileUntil: m.id === 'old' ? '2001-01-01' : until }))
+  await page.route('**/api/conversations/media', route => route.fulfill({ json: { id: 'media', messages } }))
+  await page.goto('/c/media')
+  await page.evaluate(() => {
+    navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream
+  })
+  await page.routeWebSocket('**/api/voice', ws => {
+    ws.onMessage(msg => {
+      if (typeof msg !== 'string' || msg === 'end') return
+      expect(JSON.parse(msg)).toMatchObject({ imageMessageId: 'a', pdfMessageId: 'c', conversationId: 'media' })
+      expect(msg).not.toContain('base64')
+      ws.send(JSON.stringify({ type: 'ready', seconds: 180 }))
+      ws.send(JSON.stringify({ type: 'readingPdf' }))
+    })
+  })
+  await page.getByRole('button', { name: 'Open voice mode' }).click()
+  const image = page.getByRole('combobox', { name: 'รูปภาพ' })
+  await expect(image).toHaveValue('b')
+  await expect(image.locator('option')).toHaveCount(3)
+  await image.selectOption('a')
+  await page.getByRole('button', { name: 'ยอมรับและเริ่มคุย' }).click()
+  await expect(page.getByText('กำลังอ่าน PDF…')).toBeVisible()
+})

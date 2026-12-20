@@ -146,6 +146,7 @@ class TurnBody(BaseModel):
     image: StrictStr | None = Field(default=None, max_length=600_000, repr=False)
     pdf: StrictStr | None = Field(default=None, max_length=5_333_364, repr=False)
     gemini_consent: StrictBool = Field(default=False, alias="geminiConsent")
+    keep_for_voice: StrictBool = Field(default=False, alias="keepForVoice")
 
     @field_validator("pdf")
     @classmethod

@@ -2,12 +2,33 @@ import { useEffect, useRef, useState } from 'react'
 import { Modal } from './ChatDialogs'
 import { Icon } from './Icon'
 import { LiveAudio, type VoiceDestination } from './liveAudio'
+import type { Message } from './types'
 import './voice.css'
 
 type Caption = { role: 'input' | 'output'; text: string }
 
-export function VoiceMode({ workspace, destination, close, tools }: {
+function FileChoice({ files, name, selected, choose, thai }: {
+  files: Message[]
+  name: string
+  selected: string
+  choose: (value: string) => void
+  thai: boolean
+}) {
+  if (!files.length) return null
+  return <label className="voice-source">
+    <span>{name}</span>
+    <select aria-label={name} value={selected} onChange={event => choose(event.target.value)}>
+      <option value="">{thai ? 'ไม่ใช้ในสายนี้' : 'Skip this call'}</option>
+      {files.map((file, i) => <option key={file.id} value={file.id}>
+        #{files.length - i} · {file.content.slice(0, 40)}
+      </option>)}
+    </select>
+  </label>
+}
+
+export function VoiceMode({ workspace, destination, close, tools, messages }: {
   workspace: string
+  messages: Message[]
   destination: VoiceDestination
   close: (chat?: string, warning?: string) => void
   tools: () => void
@@ -16,6 +37,12 @@ export function VoiceMode({ workspace, destination, close, tools }: {
   const saved = useRef<string | undefined>(undefined)
   const log = useRef<HTMLDivElement>(null)
   const [language, setLanguage] = useState('th')
+  const [files] = useState(() => messages.filter(m => m.voiceFileUntil && Date.parse(m.voiceFileUntil) > Date.now()).reverse())
+  const images = files.filter(m => m.hadImage)
+  const pdfs = files.filter(m => m.hadPdf)
+  const [image, setImage] = useState(images[0]?.id ?? '')
+  const [pdf, setPdf] = useState(pdfs[0]?.id ?? '')
+  const [reading, setReading] = useState(false)
   const [phase, setPhase] = useState<'idle' | 'connecting' | 'active' | 'saving'>('idle')
   const [speaking, setSpeaking] = useState(false)
   const [muted, setMuted] = useState(false)
@@ -64,6 +91,7 @@ export function VoiceMode({ workspace, destination, close, tools }: {
     setPhase('connecting')
     setError('')
     setMuted(false)
+    setReading(false)
     setSpeaking(false)
     setCaptions([])
     call.current = new LiveAudio({
@@ -71,6 +99,7 @@ export function VoiceMode({ workspace, destination, close, tools }: {
       ended() { close(saved.current) },
       ready(seconds) { setRemaining(seconds); setPhase('active') },
       speaking: setSpeaking,
+      reading: setReading,
       caption(role, text) {
         setCaptions(lines => {
           const last = lines.at(-1)
@@ -88,10 +117,14 @@ export function VoiceMode({ workspace, destination, close, tools }: {
         setError(message)
       },
     })
-    void call.current.start(workspace, language, destination)
+    void call.current.start(workspace, language, {
+      ...destination, imageMessageId: image || undefined, pdfMessageId: pdf || undefined,
+    })
   }
 
-  const status = phase === 'saving' ? 'Saving…' : phase === 'connecting' ? 'Connecting…' : speaking ? 'Speaking' : muted ? 'Muted' : 'Listening'
+  const status = phase === 'saving' ? 'Saving…' : phase === 'connecting' ? 'Connecting…'
+    : reading ? (language === 'th' ? 'กำลังอ่าน PDF…' : 'Reading PDF…')
+    : speaking ? 'Speaking' : muted ? 'Muted' : 'Listening'
   return <Modal title="Voice mode" close={hangUp}>
     <div className="live-call">
       <div className="live-orb" data-status={phase === 'idle' ? 'idle' : status} aria-hidden="true" />
@@ -101,6 +134,14 @@ export function VoiceMode({ workspace, destination, close, tools }: {
           {['th', 'en'].map(value => <button key={value} lang={value} aria-pressed={language === value}
             onClick={() => setLanguage(value)}>{value === 'th' ? 'ไทย' : 'English'}</button>)}
         </div>
+        {files.length > 0 ? <div className="voice-sources">
+          <FileChoice files={images} name={language === 'th' ? 'รูปภาพ' : 'Image'} selected={image} choose={setImage} thai={language === 'th'} />
+          <FileChoice files={pdfs} name="PDF" selected={pdf} choose={setPdf} thai={language === 'th'} />
+          <small>{language === 'th' ? 'Google จะได้รับรูปที่เลือกเมื่อเริ่มคุย และ PDF ที่เลือกเมื่อเรียกอ่านเอกสาร' :
+            'Google receives the selected image on start and the selected PDF when the document reader runs.'}</small>
+        </div> : messages.some(m => m.hadImage || m.hadPdf) && <small>{language === 'th'
+          ? 'ไม่มีไฟล์ที่ยังใช้ได้ในแชตนี้ แนบใหม่หนึ่งครั้งเพื่อถามรายละเอียดจากไฟล์'
+          : 'Files unavailable. Reattach once to ask about the original content.'}</small>}
         <p>{language === 'th'
           ? 'Google จะได้รับเสียงและข้อความล่าสุดในแชตนี้ แอปบันทึกเฉพาะคำถอดเสียงของทั้งสองฝ่ายลงในแชต'
           : 'Google receives audio and recent text from this chat. Both sides are saved here as text only.'}

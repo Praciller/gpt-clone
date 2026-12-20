@@ -323,7 +323,10 @@ export default function App() {
   const [isListening, setIsListening] = useState(false)
   const [files, setFiles] = useState<Record<string, DraftAttachment>>({})
   const [plugin, setPlugin] = useState<Plugin | 'Plugins' | null>(null)
-  const [pendingGoogle, setPendingGoogle] = useState<(() => void) | null>(null)
+  const [pendingGoogle, setPendingGoogle] = useState<{
+    action: (keep: boolean) => void
+    canKeep: boolean
+  } | null>(null)
   const acceptedGoogle = useRef(false)
   const draftKey = temporaryMode ? 'temporary' : activeConversationId ?? 'new'
   const attached = files[draftKey]
@@ -755,7 +758,7 @@ export default function App() {
     }
   }, [notify, setCurrentMessages, updateAssistant])
 
-  const sendTurn = useCallback(async (content: string, regenerate: boolean, image?: string, pdf?: string) => {
+  const sendTurn = useCallback(async (content: string, regenerate: boolean, image?: string, pdf?: string, keepForVoice = false) => {
     if (sendingRef.current) return
     if (!regenerate && !content.trim()) return
     setTurnError(null)
@@ -834,7 +837,7 @@ export default function App() {
         conversationId,
         regenerate
           ? { clientTurnId, regenerate: true, model, geminiConsent }
-          : { clientTurnId, content, image, pdf, model, geminiConsent },
+          : { clientTurnId, content, image, pdf, model, geminiConsent, keepForVoice: keepForVoice || undefined },
         controller.signal,
       )
 
@@ -974,13 +977,13 @@ export default function App() {
     }
   }, [activateDraft, messages, newConversationProjectId, notify, refreshConversations, restoreDraft, selectedModel, session?.geminiModel, session?.model, setCurrentMessages, stopTurn, updateAssistant])
 
-  const confirmDestination = (action: () => void) => {
-    if (currentModel === session?.geminiModel && !acceptedGoogle.current) {
-      setPendingGoogle(() => action)
-    } else action()
+  const confirmDestination = (action: (keep: boolean) => void, canKeep = false) => {
+    if (currentModel === session?.geminiModel && (!acceptedGoogle.current || canKeep)) {
+      setPendingGoogle({ action, canKeep })
+    } else action(false)
   }
 
-  const onSubmitDraft = () => confirmDestination(() => {
+  const onSubmitDraft = () => confirmDestination(keep => {
     if (sendingRef.current) {
       notify('Wait for the current response or stop it before sending another message.')
       return
@@ -1003,8 +1006,8 @@ export default function App() {
     setCurrentDraft('')
     setTurnError(null)
     if (composerInputRef.current) composerInputRef.current.style.height = '0px'
-    void sendTurn(content, false, attached?.image, attached?.pdf)
-  })
+    void sendTurn(content, false, attached?.image, attached?.pdf, keep)
+  }, Boolean(session?.liveVoice && (attached?.image || attached?.pdf)))
 
   const chooseSuggestion = (prompt: string) => {
     setMobileNavOpen(false)
@@ -1177,7 +1180,7 @@ export default function App() {
       if (navigation !== navigationSequenceRef.current || generation !== temporaryGenerationRef.current) return
       setFiles(current => ({ ...current, [draftKey]: { name: file.name, text: '', ...binary } }))
       composerInputRef.current?.focus()
-      notify('Attached for one reply. Reattach the file to retry.')
+      notify(session?.liveVoice ? 'Attached. Choose whether to keep it for voice when sending.' : 'Attached for one reply.')
     } catch (error) {
       notify(asError(error))
     }
@@ -1714,7 +1717,11 @@ export default function App() {
                     {message.role === 'user' ? (
                       <div className="user-message-content">
                         {message.model === 'gemini-live-1' && <small className="image-receipt">Voice transcript</small>}
-                        {(message.hadImage || message.hadPdf) && <small className="image-receipt">{message.hadPdf ? 'PDF' : 'Image'} sent · attachment not saved</small>}
+                        {(message.hadImage || message.hadPdf) && <small className="image-receipt">
+                          {message.hadPdf ? 'PDF' : 'Image'} · {message.voiceFileUntil && Date.parse(message.voiceFileUntil) > Date.now()
+                            ? 'Voice until ' + new Date(message.voiceFileUntil).toLocaleString()
+                            : 'Text history only'}
+                        </small>}
                         {message.content || 'No speech recognized'}
                       </div>
                     ) : (
@@ -1847,14 +1854,14 @@ export default function App() {
         )}
       </main>
 
-      {inCall && <VoiceMode workspace={user?.id ?? 'guest'} close={finishVoice}
+      {inCall && <VoiceMode workspace={user?.id ?? 'guest'} close={finishVoice} messages={messages}
         destination={{ conversationId: visibleConversationId, temporary: temporaryMode,
           projectId: visibleConversationId || temporaryMode ? null : newConversationProjectId }}
         tools={() => { setInCall(false); setOpenPopover('voice') }} />}
-      {pendingGoogle && <GoogleNotice close={() => setPendingGoogle(null)} accept={() => {
+      {pendingGoogle && <GoogleNotice canKeep={pendingGoogle.canKeep} close={() => setPendingGoogle(null)} accept={keep => {
         acceptedGoogle.current = true
         setPendingGoogle(null)
-        pendingGoogle()
+        pendingGoogle.action(keep)
       }} />}
       {plugin && <PluginDialog initial={plugin} replacing={!!attached} close={() => setPlugin(null)} attach={source => {
         setFiles(current => ({ ...current, [draftKey]: source }))

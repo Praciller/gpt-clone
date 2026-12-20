@@ -19,11 +19,22 @@ export function Modal({ title, children, close }: { title: string; children: Rea
   </dialog>
 }
 
-export function GoogleNotice({ close, accept }: { close: () => void; accept: () => void }) {
+export function GoogleNotice({ close, accept, canKeep }: {
+  close: () => void
+  accept: (keep: boolean) => void
+  canKeep: boolean
+}) {
+  const [keep, setKeep] = useState(canKeep)
   return <Modal title="Send to Gemini?" close={close}>
     <p>Google receives your prompt, attachment, recent messages and applicable custom instructions. Google may use them to improve its products, including through human review. Use sample data only.</p>
     <p>This professional demo is for adults in <a href="https://ai.google.dev/gemini-api/docs/available-regions" target="_blank" rel="noreferrer">supported regions</a> outside the EEA, UK and Switzerland. By continuing, you confirm you meet these conditions and are sharing no personal or confidential data.</p>
-    <footer><button onClick={close}>Cancel</button><button className="primary" onClick={accept}>Agree and send</button></footer>
+    {canKeep && <label className="voice-keep">
+      <input type="checkbox" checked={keep} onChange={event => setKeep(event.target.checked)} />
+      <span>Keep this file for Voice Mode
+        <small>Stored on this server for up to 24 hours in this chat. Uncheck to use it once.</small>
+      </span>
+    </label>}
+    <footer><button onClick={close}>Cancel</button><button className="primary" onClick={() => accept(canKeep && keep)}>Agree and send</button></footer>
   </Modal>
 }
 

@@ -520,11 +520,30 @@ def test_session_rate_limit_has_retry_contract(settings: Settings):
         first_events, _ = _post_turn(client, conversation_id, content="first")
         assert first_events[-1]["type"] == "completed"
 
-        response = client.post(
-            f"/api/conversations/{conversation_id}/turns",
-            json={"clientTurnId": str(uuid4()), "content": "second"},
-            headers={"Origin": "http://testserver"},
-        )
+        def next_request():
+            return client.post(
+                f"/api/conversations/{conversation_id}/turns",
+                json={"clientTurnId": str(uuid4()), "content": "next"},
+                headers={"Origin": "http://testserver"},
+            )
+
+        response = next_request()
+        if response.status_code == 200:
+            # A slow first stream can finish in a different PostgreSQL minute bucket.
+            # Require proof of rollover before checking the new bucket's second request.
+            async def distinct_minutes():
+                db = await asyncpg.connect(settings.database_url)
+                try:
+                    return await db.fetchval(
+                        """SELECT count(DISTINCT date_trunc('minute', created_at))
+                           FROM messages WHERE conversation_id=$1 AND role='user'""",
+                        conversation_id,
+                    )
+                finally:
+                    await db.close()
+
+            assert asyncio.run(distinct_minutes()) == 2
+            response = next_request()
         assert response.status_code == 429
         assert response.headers["retry-after"] == "60"
         assert response.json()["scope"] == "global"

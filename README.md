@@ -103,7 +103,7 @@ The live configuration runs Qwen3-1.7B and Qwen3-0.6B GGUF models through the Op
 
 With an empty composer, press the waveform, choose ไทย or English, confirm the notice and allow the microphone. Try asking “สองบวกสามเท่ากับเท่าไหร่” followed by “แล้วบวกอีกสองล่ะ”. You can interrupt the answer. Use headphones to reduce echo. Switching tabs ends the call. The separate microphone icon still dictates into the draft.
 
-Set `GEMINI_LIVE_ENABLED=true` and a server-side `GEMINI_API_KEY` from an unbilled project in the live overlay. Use HTTPS. Voice is off by default, including in demo mode. Google receives audio and can review free-tier content. The app keeps quota counters only. Calls start without chat history and cannot be resumed. See the [voice architecture and release checks](docs/adr/0006-live-voice.md).
+Set `GEMINI_LIVE_ENABLED=true` and a server-side `GEMINI_API_KEY` from an unbilled project in the live overlay. Use HTTPS. Voice is off by default, including in demo mode. Google receives audio and can review free-tier content. Voice mode continues the current conversation using recent completed text. It saves both speakers’ transcripts to the same chat, so you can type a follow-up or start another call after reloading. Audio is never saved by this app. Temporary voice transcripts expire with the temporary chat. See the [voice architecture and release checks](docs/adr/0006-live-voice.md).
 
 #### Optional Gemini and public plugins
 

@@ -12,6 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.config import ModelTarget, Settings
+from app.conversations import get_owned_conversation as _get_conversation, insert_conversation
 from app.account_routes import register_account_routes
 from app.auth import resolve_account_context, verify_workspace_header
 from app.auth_routes import register_auth_routes
@@ -95,27 +96,6 @@ def register_routes(app: FastAPI, config: Settings) -> None:
             samesite="lax",
         )
         return session_id
-
-    async def _get_conversation(
-        connection: asyncpg.Connection,
-        conversation_id: str,
-        session_id: str,
-        *,
-        for_update: bool = False,
-    ) -> asyncpg.Record | None:
-        suffix = " FOR UPDATE" if for_update else ""
-        return await connection.fetchrow(
-            f"""
-            SELECT id, title, created_at, updated_at, pinned, archived, project_id,
-                   temporary, temporary_expires_at
-            FROM conversations
-            WHERE id = $1 AND session_id = $2
-              AND (temporary = FALSE OR temporary_expires_at > NOW())
-            {suffix}
-            """,
-            conversation_id,
-            session_id,
-        )
 
     def _conversation_summary(row: asyncpg.Record) -> dict[str, Any]:
         return {
@@ -207,48 +187,8 @@ def register_routes(app: FastAPI, config: Settings) -> None:
         session_id: str = Depends(current_session_id),
     ) -> dict[str, Any]:
         body = body or CreateConversationBody()
-        conversation_id = str(uuid4())
-        async with request.app.state.pool.acquire() as connection:
-            async with connection.transaction():
-                locked_session = await connection.fetchval(
-                    "SELECT id FROM sessions WHERE id = $1 FOR UPDATE", session_id
-                )
-                if locked_session is None:
-                    raise HTTPException(status_code=404, detail="Session not found.")
-                count = await connection.fetchval(
-                    """
-                    SELECT COUNT(*) FROM conversations
-                    WHERE session_id = $1
-                      AND (temporary = FALSE OR temporary_expires_at > NOW())
-                    """,
-                    session_id,
-                )
-                if count >= 100:
-                    raise HTTPException(status_code=429, detail="Conversation limit reached.")
-                if body.project_id is not None:
-                    project = await connection.fetchval(
-                        "SELECT id FROM projects WHERE id = $1 AND session_id = $2 FOR KEY SHARE",
-                        body.project_id,
-                        session_id,
-                    )
-                    if project is None:
-                        raise HTTPException(status_code=404, detail="Project not found.")
-                row = await connection.fetchrow(
-                    """
-                    INSERT INTO conversations(
-                        id, session_id, project_id, temporary, temporary_expires_at
-                    )
-                    VALUES (
-                        $1, $2, $3, $4,
-                        CASE WHEN $4 THEN NOW() + INTERVAL '24 hours' ELSE NULL END
-                    )
-                    RETURNING id, title, updated_at, pinned, archived, project_id, temporary
-                    """,
-                    conversation_id,
-                    session_id,
-                    body.project_id,
-                    body.temporary,
-                )
+        async with request.app.state.pool.acquire() as connection, connection.transaction():
+            row = await insert_conversation(connection, session_id, body)
         return _conversation_summary(row)
 
     @app.get("/api/conversations/{conversation_id}")

@@ -1,4 +1,12 @@
+export type VoiceDestination = {
+  conversationId: string | null
+  temporary: boolean
+  projectId: string | null
+}
+
 type CallEvents = {
+  saved: (conversationId: string) => void
+  ended: () => void
   ready: (seconds: number) => void
   speaking: (value: boolean) => void
   caption: (role: 'input' | 'output', text: string) => void
@@ -7,6 +15,8 @@ type CallEvents = {
 
 const reasons: Record<number, string> = {
   4401: 'Your session changed. Reload the page to continue.',
+  4404: 'This chat is unavailable. Reload and select another chat.',
+  4413: 'Chat or transcript limit reached. Start a new chat to continue.',
   4408: 'Time’s up. Start another call to keep talking.',
   4423: 'Voice is busy. End any other call or try again shortly.',
   4429: 'Gemini Live has reached a usage limit. Try later or use text chat.',
@@ -21,6 +31,7 @@ export class LiveAudio {
   private playing = new Set<AudioBufferSourceNode>()
   private next = 0
   private closed = false
+  private ending = false
   private timer?: number
   private events: CallEvents
 
@@ -28,7 +39,7 @@ export class LiveAudio {
     this.events = events
   }
 
-  async start(workspace: string, language: string) {
+  async start(workspace: string, language: string, destination: VoiceDestination) {
     if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode) {
       this.fail('Voice requires a modern browser with microphone access over HTTPS.')
       return
@@ -54,7 +65,7 @@ export class LiveAudio {
       const socket = this.socket = new WebSocket(url)
       socket.binaryType = 'arraybuffer'
       this.timer = window.setTimeout(() => this.fail('Voice connection timed out. Try again.'), 22000)
-      socket.onopen = () => socket.send(JSON.stringify({ consent: true, workspace, language }))
+      socket.onopen = () => socket.send(JSON.stringify({ consent: true, saveTranscript: true, workspace, language, ...destination }))
       socket.onclose = e => this.fail(reasons[e.code] ?? 'Gemini Live disconnected. Check your network and try again.')
       capture.port.onmessage = ({ data }) => {
         if (stream.getAudioTracks()[0]?.enabled && socket.readyState === WebSocket.OPEN &&
@@ -62,15 +73,24 @@ export class LiveAudio {
       }
       socket.onmessage = ({ data }) => {
         if (this.closed) return
+        if (this.ending && typeof data !== 'string') return
         if (data instanceof ArrayBuffer) {
           this.play(ctx, data)
           return
         }
         const event = JSON.parse(data)
         switch (event.type) {
+          case 'saved':
+            this.events.saved(event.conversationId)
+            break
+          case 'ended':
+            this.stop()
+            this.events.ended()
+            break
           case 'ready':
+            if (this.ending) return
             clearTimeout(this.timer)
-            this.timer = window.setTimeout(() => this.fail(reasons[4408]), event.seconds * 1000)
+            this.timer = window.setTimeout(() => this.fail(reasons[4408]), event.seconds * 1000 + 3000)
             ctx.createMediaStreamSource(stream).connect(capture)
             capture.connect(ctx.destination) // Processor emits silence locally, never microphone audio.
             this.events.ready(event.seconds)
@@ -124,15 +144,34 @@ export class LiveAudio {
     this.events.error(message)
   }
 
-  stop() {
-    if (this.closed) return
-    this.closed = true
+  end() {
+    if (this.ending || this.closed) return
+    if (this.socket?.readyState !== WebSocket.OPEN) {
+      this.stop()
+      this.events.ended()
+      return
+    }
+    this.ending = true
+    this.releaseAudio()
     clearTimeout(this.timer)
+    this.timer = window.setTimeout(() => this.fail('Could not confirm the last transcript. Check your chat.'), 6000)
+    this.socket.send('end')
+  }
+
+  private releaseAudio() {
     this.stream?.getTracks().forEach(t => t.stop())
     this.capture?.port.close()
     this.capture?.disconnect()
     this.flush()
-    this.socket?.close()
     void this.context?.close()
+    this.context = undefined
+  }
+
+  stop() {
+    if (this.closed) return
+    this.closed = true
+    clearTimeout(this.timer)
+    if (!this.ending) this.releaseAudio()
+    this.socket?.close()
   }
 }

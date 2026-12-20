@@ -1,20 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
 import { Modal } from './ChatDialogs'
 import { Icon } from './Icon'
-import { LiveAudio } from './liveAudio'
+import { LiveAudio, type VoiceDestination } from './liveAudio'
 import './voice.css'
 
 type Caption = { role: 'input' | 'output'; text: string }
 
-export function VoiceMode({ workspace, close, tools }: {
+export function VoiceMode({ workspace, destination, close, tools }: {
   workspace: string
-  close: () => void
+  destination: VoiceDestination
+  close: (chat?: string, warning?: string) => void
   tools: () => void
 }) {
   const call = useRef<LiveAudio | null>(null)
+  const saved = useRef<string | undefined>(undefined)
   const log = useRef<HTMLDivElement>(null)
   const [language, setLanguage] = useState('th')
-  const [phase, setPhase] = useState<'idle' | 'connecting' | 'active'>('idle')
+  const [phase, setPhase] = useState<'idle' | 'connecting' | 'active' | 'saving'>('idle')
   const [speaking, setSpeaking] = useState(false)
   const [muted, setMuted] = useState(false)
   const [remaining, setRemaining] = useState(0)
@@ -25,10 +27,8 @@ export function VoiceMode({ workspace, close, tools }: {
     function stop() { call.current?.stop() }
     function hide() {
       if (!document.hidden || !call.current) return
-      stop()
-      call.current = null
-      setPhase('idle')
-      setError('Call ended when you left the tab. Your microphone is off.')
+      setPhase('saving')
+      call.current.end()
     }
     document.addEventListener('visibilitychange', hide)
     window.addEventListener('pagehide', stop)
@@ -49,6 +49,16 @@ export function VoiceMode({ workspace, close, tools }: {
     if (log.current) log.current.scrollTop = log.current.scrollHeight
   }, [captions])
 
+  function hangUp() {
+    if (!call.current || phase === 'connecting') {
+      call.current?.stop()
+      close(saved.current)
+      return
+    }
+    setPhase('saving')
+    call.current.end()
+  }
+
   function start() {
     if (call.current) return
     setPhase('connecting')
@@ -57,6 +67,8 @@ export function VoiceMode({ workspace, close, tools }: {
     setSpeaking(false)
     setCaptions([])
     call.current = new LiveAudio({
+      saved(id) { saved.current = id },
+      ended() { close(saved.current) },
       ready(seconds) { setRemaining(seconds); setPhase('active') },
       speaking: setSpeaking,
       caption(role, text) {
@@ -68,15 +80,19 @@ export function VoiceMode({ workspace, close, tools }: {
       },
       error(message) {
         call.current = null
+        if (saved.current) {
+          close(saved.current, message)
+          return
+        }
         setPhase('idle')
         setError(message)
       },
     })
-    void call.current.start(workspace, language)
+    void call.current.start(workspace, language, destination)
   }
 
-  const status = phase === 'connecting' ? 'Connecting…' : speaking ? 'Speaking' : muted ? 'Muted' : 'Listening'
-  return <Modal title="Voice mode" close={close}>
+  const status = phase === 'saving' ? 'Saving…' : phase === 'connecting' ? 'Connecting…' : speaking ? 'Speaking' : muted ? 'Muted' : 'Listening'
+  return <Modal title="Voice mode" close={hangUp}>
     <div className="live-call">
       <div className="live-orb" data-status={phase === 'idle' ? 'idle' : status} aria-hidden="true" />
       {phase === 'idle' ? <>
@@ -85,8 +101,12 @@ export function VoiceMode({ workspace, close, tools }: {
           {['th', 'en'].map(value => <button key={value} lang={value} aria-pressed={language === value}
             onClick={() => setLanguage(value)}>{value === 'th' ? 'ไทย' : 'English'}</button>)}
         </div>
-        <p>{language === 'th' ? 'พูดได้ต่อเนื่องและพูดแทรกได้ ระบบจะส่งเสียงให้ Google และไม่เก็บสายนี้ในประวัติแชต' :
-          'Talk naturally or interrupt at any time. Audio goes to Google. This call stays out of chat history.'}</p>
+        <p>{language === 'th'
+          ? 'Google จะได้รับเสียงและข้อความล่าสุดในแชตนี้ แอปบันทึกเฉพาะคำถอดเสียงของทั้งสองฝ่ายลงในแชต'
+          : 'Google receives audio and recent text from this chat. Both sides are saved here as text only.'}
+          {destination.temporary && (language === 'th'
+            ? ' แชตชั่วคราวจะไม่ปรากฏในประวัติและหมดอายุใน 24 ชั่วโมง'
+            : ' Temporary chats stay out of history and expire after 24 hours.')}</p>
         {language === 'th' ? <p className="live-notice">Google อาจตรวจสอบและใช้เสียงกับคำถอดเสียงเพื่อปรับปรุงบริการ โปรดหลีกเลี่ยงข้อมูลส่วนตัวและข้อมูลลับ เมื่อเริ่มคุย คุณยืนยันว่าเป็นผู้ใหญ่ที่ทดลองใช้งานเพื่อการทำงานใน <a href="https://ai.google.dev/gemini-api/docs/available-regions" target="_blank" rel="noreferrer">พื้นที่ที่รองรับ</a> นอก EEA สหราชอาณาจักรและสวิตเซอร์แลนด์</p> :
         <p className="live-notice">Google may review and use audio and transcripts to improve products.
           Avoid personal or sensitive data. By starting, you confirm you’re an adult using this professional demo
@@ -107,7 +127,7 @@ export function VoiceMode({ workspace, close, tools }: {
             aria-pressed={muted} onClick={() => { call.current?.mute(!muted); setMuted(!muted) }}>
             <Icon name="mic" size={21} />{muted ? 'Unmute' : 'Mute'}
           </button>
-          <button className="live-end" onClick={close}><Icon name="close" size={20} />End call</button>
+          <button className="live-end" disabled={phase === 'saving'} onClick={hangUp}><Icon name="close" size={20} />End call</button>
         </div>
       </>}
     </div>

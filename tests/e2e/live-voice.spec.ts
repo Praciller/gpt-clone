@@ -34,10 +34,24 @@ test('continuous Thai conversation supports interruption, mute and hang up on mo
     Object.assign(window, { micTrack: mic.stream.getTracks()[0] })
   })
   let frames = 0
+  const id = 'voice-conversation'
+  const messages = [
+    { id: 'a', role: 'user', content: 'สวัสดี', status: 'completed', model: 'gemini-live-1' },
+    { id: 'b', role: 'assistant', content: 'ยินดีที่ได้รู้จัก', status: 'interrupted', model: 'gemini-live-1' },
+  ]
+  await page.route('**/api/conversations/' + id, route => route.fulfill({ json: { id, messages } }))
   await page.routeWebSocket('**/api/voice', ws => {
     ws.onMessage(msg => {
+      if (msg === 'end') {
+        ws.send(JSON.stringify({ type: 'saved', conversationId: id }))
+        ws.send(JSON.stringify({ type: 'ended' }))
+        return
+      }
       if (typeof msg === 'string') {
-        expect(JSON.parse(msg)).toMatchObject({ consent: true, language: 'th', workspace: 'guest' })
+        expect(JSON.parse(msg)).toMatchObject({
+          consent: true, saveTranscript: true, language: 'th', workspace: 'guest',
+          conversationId: null, temporary: false,
+        })
         ws.send(JSON.stringify({ type: 'ready', seconds: 180 }))
       } else {
         expect(msg.length).toBe(1280)
@@ -65,5 +79,10 @@ test('continuous Thai conversation supports interruption, mute and hang up on mo
   await page.getByRole('button', { name: 'End call' }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   expect(await page.evaluate(() => (window as Window & { micTrack: MediaStreamTrack }).micTrack.readyState)).toBe('ended')
-  await expect(page.getByTestId('user-message')).toHaveCount(0)
+  await expect(page).toHaveURL('/c/' + id)
+  await expect(page.getByTestId('user-message')).toContainText('สวัสดี')
+  await expect(page.getByTestId('assistant-message')).toContainText('ยินดีที่ได้รู้จัก')
+  await page.reload()
+  await expect(page.getByTestId('user-message')).toHaveCount(1)
+  await expect(page.getByTestId('assistant-message')).toContainText('interrupted')
 })

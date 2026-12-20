@@ -383,6 +383,7 @@ export default function App() {
     temporaryGenerationRef.current += 1
     activeIdRef.current = null
     setAuthLoading(true)
+    setInCall(false)
     setSession(null)
     setAuthBootstrap(null)
     setPreferences(null)
@@ -454,6 +455,7 @@ export default function App() {
   }, [removeAttachment])
 
   const navigate = useCallback((id: string | null, replace = false) => {
+    setInCall(false)
     if (temporaryModeRef.current) clearTemporary()
     navigationSequenceRef.current += 1
     const loadSequence = ++conversationLoadSequenceRef.current
@@ -1370,7 +1372,30 @@ export default function App() {
 
   const currentTitle = isTemporaryConversation ? 'Temporary chat' : conversations.find((item) => item.id === activeConversationId)?.title
   const availableModels = session?.models?.length ? session.models : session ? [session.model] : []
-  const openLiveVoice = session?.liveVoice && voiceInputEnabled && !isListening ? () => {
+  const finishVoice = (id?: string, warning?: string) => {
+    setInCall(false)
+    if (warning) notify(warning)
+    if (!id || !sessionReadyRef.current) return
+    followMessagesRef.current = true
+    if (temporaryModeRef.current) {
+      temporaryConversationRef.current = id
+      setTemporaryConversationId(id)
+      const sequence = ++conversationLoadSequenceRef.current
+      setIsLoadingConversation(true)
+      void api.getConversation(id).then(chat => {
+        if (temporaryConversationRef.current === id && conversationLoadSequenceRef.current === sequence) {
+          setMessages(chat.messages)
+        }
+      }).catch(error => notify(asError(error))).finally(() => {
+        if (conversationLoadSequenceRef.current === sequence) setIsLoadingConversation(false)
+      })
+      return
+    }
+    setNewConversationProjectId(null)
+    navigate(id)
+    void refreshConversations().catch(error => notify(asError(error)))
+  }
+  const openLiveVoice = session?.liveVoice && voiceInputEnabled && !isListening && !isLoadingConversation ? () => {
     setOpenPopover(null)
     window.speechSynthesis?.cancel()
     setInCall(true)
@@ -1687,7 +1712,11 @@ export default function App() {
                 ) : messages.length ? messages.map((message, index) => (
                   <article className={`message message-${message.role}`} key={message.id} data-testid={`${message.role}-message`}>
                     {message.role === 'user' ? (
-                      <div className="user-message-content">{(message.hadImage || message.hadPdf) && <small className="image-receipt">{message.hadPdf ? 'PDF' : 'Image'} sent · attachment not saved</small>}{message.content}</div>
+                      <div className="user-message-content">
+                        {message.model === 'gemini-live-1' && <small className="image-receipt">Voice transcript</small>}
+                        {(message.hadImage || message.hadPdf) && <small className="image-receipt">{message.hadPdf ? 'PDF' : 'Image'} sent · attachment not saved</small>}
+                        {message.content || 'No speech recognized'}
+                      </div>
                     ) : (
                       <div className="assistant-message-content">
                         {message.content ? (
@@ -1705,7 +1734,7 @@ export default function App() {
                     {message.role === 'assistant' && message.content && message.status !== 'streaming' && (
                       <MessageActions
                         message={message}
-                        canRegenerate={index === messages.length - 1 && !messages[index - 1]?.hadImage && !messages[index - 1]?.hadPdf}
+                        canRegenerate={index === messages.length - 1 && !!messages[index - 1]?.content && !messages[index - 1]?.hadImage && !messages[index - 1]?.hadPdf}
                         onCopy={copyText}
                         onRegenerate={() => confirmDestination(() => void sendTurn('', true))}
                       />
@@ -1818,7 +1847,9 @@ export default function App() {
         )}
       </main>
 
-      {inCall && <VoiceMode workspace={user?.id ?? 'guest'} close={() => setInCall(false)}
+      {inCall && <VoiceMode workspace={user?.id ?? 'guest'} close={finishVoice}
+        destination={{ conversationId: visibleConversationId, temporary: temporaryMode,
+          projectId: visibleConversationId || temporaryMode ? null : newConversationProjectId }}
         tools={() => { setInCall(false); setOpenPopover('voice') }} />}
       {pendingGoogle && <GoogleNotice close={() => setPendingGoogle(null)} accept={() => {
         acceptedGoogle.current = true

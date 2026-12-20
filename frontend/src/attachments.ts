@@ -39,6 +39,7 @@ export type DraftAttachment = {
   text: string
   image?: string
   pdf?: string
+  keepForVoice?: boolean
 }
 
 export async function preparePdf(file: File): Promise<string> {

@@ -2,7 +2,7 @@
 
 ## Decision
 
-A typed answer may omit details that a speaker asks about later. Store the actual submitted JPEG or PDF only when the Gemini turn requests `keepForVoice`. The confirmation shows this option checked for each eligible upload. Older clients omit it and retain nothing. Existing text-only history cannot reconstruct a file.
+A typed answer may omit details that a speaker asks about later. Store the actual submitted JPEG or PDF only when the Gemini turn requests `keepForVoice`. The composer shows a checked option under each eligible file. The confirmation summarizes the selection. Cancelling keeps the draft and its choice, while replacing the file starts a new choice. Older clients omit it and retain nothing. Existing text-only history cannot reconstruct a file.
 
 Use a private PostgreSQL table keyed to the original message. It participates in the same transaction and deletion cascade. This supports signed-in devices without adding a storage service. A transaction advisory lock serializes size checks against 16 MB per workspace and 256 MB across active files. Exceeding either rejects the upload with 413. Expiry is the earlier of 24 hours and the temporary chat deadline. Reads enforce expiry independently of hourly cleanup. Exclude `voice_files` data from logical backups. These limits concern active payloads. PostgreSQL storage overhead, dead tuples and WAL require additional disk space.
 

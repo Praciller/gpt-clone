@@ -324,12 +324,16 @@ export default function App() {
   const [files, setFiles] = useState<Record<string, DraftAttachment>>({})
   const [plugin, setPlugin] = useState<Plugin | 'Plugins' | null>(null)
   const [pendingGoogle, setPendingGoogle] = useState<{
-    action: (keep: boolean) => void
-    canKeep: boolean
+    action: () => void
+    keepForVoice?: boolean
   } | null>(null)
   const acceptedGoogle = useRef(false)
   const draftKey = temporaryMode ? 'temporary' : activeConversationId ?? 'new'
   const attached = files[draftKey]
+  const currentModel = selectedModel || session?.model || 'GPT'
+  const voiceOption = Boolean(session?.liveVoice && session.geminiModel && (attached?.image || attached?.pdf))
+  const canKeep = voiceOption && currentModel === session?.geminiModel
+  const keepForVoice = canKeep && attached?.keepForVoice === true
   const removeAttachment = useCallback((key: string) => {
     setFiles((current) => {
       if (!current[key]) return current
@@ -977,13 +981,13 @@ export default function App() {
     }
   }, [activateDraft, messages, newConversationProjectId, notify, refreshConversations, restoreDraft, selectedModel, session?.geminiModel, session?.model, setCurrentMessages, stopTurn, updateAssistant])
 
-  const confirmDestination = (action: (keep: boolean) => void, canKeep = false) => {
-    if (currentModel === session?.geminiModel && (!acceptedGoogle.current || canKeep)) {
-      setPendingGoogle({ action, canKeep })
-    } else action(false)
+  const confirmDestination = (action: () => void, keepForVoice?: boolean) => {
+    if (currentModel === session?.geminiModel && (!acceptedGoogle.current || keepForVoice !== undefined)) {
+      setPendingGoogle({ action, keepForVoice })
+    } else action()
   }
 
-  const onSubmitDraft = () => confirmDestination(keep => {
+  const onSubmitDraft = () => confirmDestination(() => {
     if (sendingRef.current) {
       notify('Wait for the current response or stop it before sending another message.')
       return
@@ -1006,8 +1010,8 @@ export default function App() {
     setCurrentDraft('')
     setTurnError(null)
     if (composerInputRef.current) composerInputRef.current.style.height = '0px'
-    void sendTurn(content, false, attached?.image, attached?.pdf, keep)
-  }, Boolean(session?.liveVoice && (attached?.image || attached?.pdf)))
+    void sendTurn(content, false, attached?.image, attached?.pdf, keepForVoice)
+  }, canKeep ? keepForVoice : undefined)
 
   const chooseSuggestion = (prompt: string) => {
     setMobileNavOpen(false)
@@ -1178,9 +1182,9 @@ export default function App() {
     try {
       const binary = isPdf ? { pdf: await preparePdf(file) } : { image: await prepareImage(file) }
       if (navigation !== navigationSequenceRef.current || generation !== temporaryGenerationRef.current) return
-      setFiles(current => ({ ...current, [draftKey]: { name: file.name, text: '', ...binary } }))
+      setFiles(current => ({ ...current, [draftKey]: { name: file.name, text: '', ...binary, keepForVoice: true } }))
       composerInputRef.current?.focus()
-      notify(session?.liveVoice ? 'Attached. Choose whether to keep it for voice when sending.' : 'Attached for one reply.')
+      notify('File attached.')
     } catch (error) {
       notify(asError(error))
     }
@@ -1403,7 +1407,6 @@ export default function App() {
     window.speechSynthesis?.cancel()
     setInCall(true)
   } : undefined
-  const currentModel = selectedModel || session?.model || 'GPT'
   const needsGemini = session?.geminiModel && currentModel !== session.geminiModel && (attached?.pdf || (attached?.image && !session.openRouter?.[currentModel]?.image))
   const routerNotice = currentModel === session?.geminiModel
     ? 'Google may use prompts, files and recent context to improve its products. Use sample data only.'
@@ -1432,12 +1435,27 @@ export default function App() {
 
   const attachmentChip = attached && (
     <div className="attachment-chip">
-      {attached.image ? <img width={38} height={38} alt="Image preview" src={attached.image} /> : <Icon name="file" size={17} />}
-      <span>{attached.name}</span>
-      {needsGemini && <button className="use-gemini" onClick={() => chooseModel(session.geminiModel!)}>Use Gemini</button>}
-      <button type="button" aria-label="Remove attached file" onClick={() => removeAttachment(draftKey)}>
-        <Icon name="close" size={14} />
-      </button>
+      <div className="attachment-file">
+        {attached.image ? <img width={38} height={38} alt="Image preview" src={attached.image} /> : <Icon name="file" size={17} />}
+        <span title={attached.name}>{attached.name}</span>
+        {(needsGemini || (voiceOption && !canKeep)) && session?.geminiModel &&
+          <button type="button" className="use-gemini" onClick={() => chooseModel(session.geminiModel!)}>Use Gemini</button>}
+        <button type="button" aria-label="Remove attached file" onClick={() => removeAttachment(draftKey)}>
+          <Icon name="close" size={14} />
+        </button>
+      </div>
+      {voiceOption && <div className="voice-keep">
+        <label>
+          <input type="checkbox" disabled={!canKeep} checked={keepForVoice} aria-describedby="voice-keep-hint"
+            onChange={event => {
+              const checked = event.currentTarget.checked
+              setFiles(current => ({ ...current, [draftKey]: { ...attached, keepForVoice: checked } }))
+            }} />
+          Keep this file for Voice Mode
+        </label>
+        <small id="voice-keep-hint">{!canKeep ? 'Select Gemini to use this file in a call.'
+          : keepForVoice ? 'Saved in this chat for up to 24 hours.' : 'For this reply only.'}</small>
+      </div>}
     </div>
   )
 
@@ -1858,10 +1876,10 @@ export default function App() {
         destination={{ conversationId: visibleConversationId, temporary: temporaryMode,
           projectId: visibleConversationId || temporaryMode ? null : newConversationProjectId }}
         tools={() => { setInCall(false); setOpenPopover('voice') }} />}
-      {pendingGoogle && <GoogleNotice canKeep={pendingGoogle.canKeep} close={() => setPendingGoogle(null)} accept={keep => {
+      {pendingGoogle && <GoogleNotice keepForVoice={pendingGoogle.keepForVoice} close={() => setPendingGoogle(null)} accept={() => {
         acceptedGoogle.current = true
         setPendingGoogle(null)
-        pendingGoogle.action(keep)
+        pendingGoogle.action()
       }} />}
       {plugin && <PluginDialog initial={plugin} replacing={!!attached} close={() => setPlugin(null)} attach={source => {
         setFiles(current => ({ ...current, [draftKey]: source }))

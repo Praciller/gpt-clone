@@ -41,11 +41,44 @@ def _read_secret(name: str) -> str | None:
 class ModelTarget:
     id: str
     provider: str
-    api_key: str | None
+    api_key: str | None = field(repr=False)
     base_url: str
     api_style: str
     timeout_seconds: int
     disable_thinking: bool
+    accepts_images: bool = False
+
+    def output_limit(self, default: int) -> int:
+        return 768 if self.provider == "openrouter" else default
+
+
+# Only explicit, free variants. Pin the endpoint so a custom base URL cannot receive this key.
+FREE_ROUTER_MODELS = {
+    "nvidia/nemotron-3.5-lightning:free": False,
+    "liquid/lfm-3-1.7b:free": False,
+    "google/gemma-4-26b-a4b-it:free": True,
+    "google/gemma-4-31b-it:free": True,
+    "nvidia/nemotron-3.5-super-vl:free": True,
+}
+
+
+def free_router_targets() -> tuple[ModelTarget, ...]:
+    names = [s.strip() for s in os.getenv("OPENROUTER_FREE_MODELS", "").split(",") if s.strip()]
+    if not names:
+        return ()
+    if len(set(names)) != len(names) or any(name not in FREE_ROUTER_MODELS for name in names):
+        raise ValueError("Choose unique free models from FREE_ROUTER_MODELS")
+    key = _read_secret("OPENROUTER_API_KEY")
+    if not key:
+        raise ValueError("OPENROUTER_API_KEY is required for OpenRouter models")
+    return tuple(
+        ModelTarget(
+            id=name, provider="openrouter", api_key=key, base_url="https://openrouter.ai/api/v1",
+            api_style="chat_completions", timeout_seconds=60, disable_thinking=False,
+            accepts_images=FREE_ROUTER_MODELS[name],
+        )
+        for name in names
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +218,10 @@ class Settings:
                 raise ValueError("AI_FALLBACK_MODEL must differ from AI_MODEL")
 
         targets = (primary, fallback) if fallback else (primary,)
+        if mode == "live":
+            targets += free_router_targets()
+            if len({target.id for target in targets}) != len(targets):
+                raise ValueError("Configured model IDs must be unique")
         local_targets = any(target.provider == "local" for target in targets)
         default_context_budget = 3_500 if local_targets else 24_000
         default_output = 256 if local_targets else 512

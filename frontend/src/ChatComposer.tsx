@@ -1,15 +1,13 @@
 import { useCallback, useLayoutEffect, useRef, type KeyboardEvent, type RefObject } from 'react'
 import { Icon } from './Icon'
 import type { Session } from './types'
-
-function compactModelLabel(model: string) {
-  return model.split(/[/:]/).at(-1)?.replace(/-\d{4}-\d{2}-\d{2}$/, '') || model
-}
+import { shortModelLabel } from './modelLabel'
 
 function ModelPicker({
   model,
   mode,
   models,
+  openRouter,
   onChooseModel,
   open,
   onToggle,
@@ -17,6 +15,7 @@ function ModelPicker({
   model: string
   mode: Session['mode']
   models: string[]
+  openRouter?: Session['openRouter']
   onChooseModel: (model: string) => void
   open: boolean
   onToggle: () => void
@@ -25,17 +24,19 @@ function ModelPicker({
   return (
     <div className="model-selector composer-model-selector" data-popover-root>
       <button className="model-button" type="button" aria-label={`Current model: ${model}`} aria-haspopup="dialog" aria-expanded={open} onClick={onToggle} data-testid="model-selector">
-        <Icon className="model-zap" name="zap" size={14} /><span>{compactModelLabel(model)}</span><Icon name="chevron" size={14} />
+        <Icon className="model-zap" name="zap" size={14} /><span>{shortModelLabel(model)}</span><Icon name="chevron" size={14} />
       </button>
       {open && (
         <div className="popover model-info" role="dialog" aria-label="Model selection and session information">
-          <div className="model-info-title"><Icon name="sparkle" size={20} /><span>{canChoose ? 'Choose a model' : compactModelLabel(model)}</span></div>
+          <div className="model-info-title"><Icon name="sparkle" size={20} /><span>{canChoose ? 'Choose a model' : shortModelLabel(model)}</span></div>
           <p>{mode === 'live' ? 'Live mode is active. Your selection applies to the next message.' : 'Demo mode is active for this session.'}</p>
           {canChoose ? (
             <div className="model-options" role="radiogroup" aria-label="Available models">
               {models.map((availableModel) => (
                 <button className="model-option" key={availableModel} type="button" role="radio" aria-checked={model === availableModel} onClick={() => onChooseModel(availableModel)} data-testid="model-option">
-                  <span className="model-option-copy"><strong>{compactModelLabel(availableModel)}</strong><small>{availableModel}</small></span>
+                  <span className="model-option-copy"><strong>{shortModelLabel(availableModel)}</strong><small>{openRouter?.[availableModel]
+                    ? 'OpenRouter · Free · Text & files' + (openRouter[availableModel].image ? ' + images' : '')
+                    : openRouter ? 'On server · Text & files' : availableModel}</small></span>
                   {model === availableModel && <Icon name="check" size={16} />}
                 </button>
               ))}
@@ -43,7 +44,7 @@ function ModelPicker({
           ) : <div className="model-meta"><span>Current model</span><strong>{model}</strong></div>}
           <div className="model-meta"><span>Session mode</span><strong>{mode}</strong></div>
           {mode === 'demo' && <p className="model-note">Demo replies come from the local demo service. This session has one available model.</p>}
-          {canChoose && <p className="model-note">Switching does not send a message. Choose a model, then send when ready.</p>}
+          {canChoose && <p className="model-note">{openRouter ? 'Text files include TXT, Markdown, CSV and JSON. PDF, audio and video are unavailable. ' + (Object.values(openRouter).some(item => item.image) ? 'Images require a model marked + images.' : 'Image input is currently unavailable.') : 'Switching does not send a message. Choose a model, then send when ready.'}</p>}
         </div>
       )}
     </div>
@@ -59,6 +60,7 @@ export function Composer({
   canSend,
   onVoice,
   onAttach,
+  onAttachImage,
   addOpen,
   onToggleAdd,
   inputRef,
@@ -66,6 +68,7 @@ export function Composer({
   model,
   mode,
   models,
+  openRouter,
   onChooseModel,
   modelOpen,
   onToggleModel,
@@ -88,6 +91,7 @@ export function Composer({
   canSend: boolean
   onVoice: () => void
   onAttach: () => void
+  onAttachImage: () => void
   addOpen: boolean
   onToggleAdd: () => void
   inputRef: RefObject<HTMLTextAreaElement | null>
@@ -95,6 +99,7 @@ export function Composer({
   model: string
   mode: Session['mode']
   models: string[]
+  openRouter?: Session['openRouter']
   onChooseModel: (model: string) => void
   modelOpen: boolean
   onToggleModel: () => void
@@ -153,7 +158,11 @@ export function Composer({
           </button>
           {addOpen && <div className="popover add-menu" role="menu">
             <button type="button" role="menuitem" onClick={onAttach}><Icon name="paperclip" size={16} />Attach a text file</button>
-            <p>Text, Markdown, CSV, or JSON · up to 100 KB</p>
+            <p>TXT, Markdown, CSV or JSON · up to 100 KB{mode === 'live' && ' · 3,500 bytes per prompt'}</p>
+            {openRouter?.[model]?.image && <>
+              <button type="button" role="menuitem" onClick={onAttachImage}><Icon name="paperclip" size={16} />Attach an image</button>
+              <p>JPEG, PNG or WebP up to 5 MB. Only used for this reply.</p>
+            </>}
           </div>}
         </div>
         <textarea
@@ -167,7 +176,7 @@ export function Composer({
           data-testid="composer-input"
         />
         <div className="composer-right">
-          <ModelPicker model={model} mode={mode} models={models} onChooseModel={onChooseModel} open={modelOpen} onToggle={onToggleModel} />
+          <ModelPicker model={model} mode={mode} models={models} openRouter={openRouter} onChooseModel={onChooseModel} open={modelOpen} onToggle={onToggleModel} />
           {isSending ? (
             <button className="icon-button stop-button" type="button" aria-label="Stop response" onClick={onStop} data-testid="stop-button"><Icon name="stop" size={17} /></button>
           ) : <>

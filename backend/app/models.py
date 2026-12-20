@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 from typing import Literal
 
 from pydantic import (
@@ -141,12 +143,31 @@ class TurnBody(BaseModel):
     content: str | None = Field(default=None, max_length=8_000)
     regenerate: bool = False
     model: str | None = Field(default=None, min_length=1, max_length=120)
+    image: StrictStr | None = Field(default=None, max_length=600_000, repr=False)
+
+    @field_validator("image")
+    @classmethod
+    def check_inline_image(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        prefix = "data:image/jpeg;base64,"
+        if not value.startswith(prefix):
+            raise ValueError("Only inline JPEG images are accepted")
+        try:
+            data = base64.b64decode(value[len(prefix):], validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise ValueError("Invalid image encoding") from exc
+        if not data.startswith(bytes.fromhex("ffd8ff")) or not data.endswith(bytes.fromhex("ffd9")):
+            raise ValueError("Invalid JPEG")
+        return value
 
     @model_validator(mode="after")
     def validate_turn_shape(self) -> "TurnBody":
         if self.content is not None and "\x00" in self.content:
             raise ValueError("content contains an invalid character")
         if self.regenerate:
+            if self.image is not None:
+                raise ValueError("Send an image in a new turn")
             if self.content is not None and self.content.strip():
                 raise ValueError("regenerate requests must not include content")
         elif self.content is None or not self.content.strip():

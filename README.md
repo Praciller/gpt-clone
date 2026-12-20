@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Praciller/gpt-clone/actions/workflows/ci.yml/badge.svg)](https://github.com/Praciller/gpt-clone/actions/workflows/ci.yml) · [Source repository](https://github.com/Praciller/gpt-clone)
 
-GPT is an independent, bilingual chat application with streamed replies, saved conversations, projects, temporary chats, profile personalization, and privacy controls. It is not affiliated with or endorsed by OpenAI. The local default is a deterministic demo service; the public demo uses private CPU Qwen models and needs no paid model-provider key.
+GPT is an independent, bilingual chat application with streamed replies, saved conversations, projects, temporary chats, profile personalization, and privacy controls. It is not affiliated with or endorsed by OpenAI. The local default is a deterministic demo service; the public site defaults to self-hosted CPU Qwen models with optional free OpenRouter models.
 
 **Try the public demo:** [gpt.dreamlogsdata.com](https://gpt.dreamlogsdata.com). CPU inference can take longer than the local demo to answer.
 
@@ -66,7 +66,8 @@ flowchart LR
   B[Browser · React SPA] -->|same origin| N[Nginx · static files + API proxy]
   N -->|SSE without buffering| A[FastAPI modular monolith]
   A --> P[(PostgreSQL · accounts, sessions, and chat data)]
-  A -. live mode .-> L[Private CPU Qwen llama.cpp servers]
+  A -. default live mode .-> L[Private CPU Qwen llama.cpp servers]
+  A -. selected free model .-> R[OpenRouter and inference provider]
   C[Caddy · HTTPS for public serving] --> N
 ```
 
@@ -92,7 +93,22 @@ Open [the local inbox](http://127.0.0.1:8025) for manual checks with synthetic a
 
 ## Public CPU inference and request limits
 
-The live configuration runs Qwen3-1.7B and Qwen3-0.6B GGUF models through the OpenAI-compatible llama.cpp API. Model servers are private Compose services. Input context is limited to 3,500 bytes and output to 256 tokens. At most one generation per model and two total generations run at once. Model errors do not trigger automatic retries or a model change.
+The live configuration runs Qwen3-1.7B and Qwen3-0.6B GGUF models through the OpenAI-compatible llama.cpp API. Model servers are private Compose services. Input context is limited to 3,500 bytes and output to 256 tokens. The local servers handle one generation per model and two total generations at once. Model errors do not trigger automatic retries or a model change.
+
+#### Optional free OpenRouter models
+
+Use a dedicated key with a $0 spending limit. Set `OPENROUTER_API_KEY` and `OPENROUTER_FREE_MODELS=nvidia/nemotron-3.5-lightning:free,liquid/lfm-3-1.7b:free` in the server's ignored environment file. Leave the model list empty to disable external inference. Demo mode ignores these options. The server pins the destination and free model IDs, caps routing prices at zero, and disables SDK retries. [Free model availability and limits](https://openrouter.ai/collections/free-models/) can change independently of the application's usage counters.
+
+| Input | Qwen and OpenRouter text models | Enabled vision models |
+| --- | --- | --- |
+| Prompt, TXT, Markdown, CSV, JSON | Text, 3,500 bytes including instructions and file label | Same text budget |
+| JPEG, PNG, WebP | Unavailable | One image up to 5 MB, resized in the browser to a JPEG up to 896 px |
+| PDF, audio, video, arbitrary URLs | Unavailable | Unavailable |
+| Output | Streamed text, up to 256 tokens locally or 768 on OpenRouter | Streamed text |
+
+The model selector reads capabilities from `GET /api/session`. Choosing a remote model sends the next prompt, relevant history (including earlier local turns), applicable custom instructions and attachments to OpenRouter and its inference provider. Image data is transient. Reattach images to retry. The app stores an image flag, the prompt and the reply. It rejects image URLs and attempts to send images to text models.
+
+Before enabling a vision ID in production, run a private staging request with a synthetic image and verify the streamed answer, model, and zero cost. If the provider is unavailable, omit that ID. To roll back, clear the model list and recreate only the API. Keep migration 005 in place.
 
 The live profile applies these daily request caps: 200 turns per session, 100 turns per session and model, 300 turns per client IP, 750 turns per model, and 1,500 turns globally. It also limits estimated reserved tokens to 400,000 per session and model, 1.2 million per IP, 3 million per model, and 6 million globally per UTC day. The per-session rate limit is 8 turns per minute. The edge proxy rate limits POST traffic to 90 requests per IP per minute with a 100-request burst. These are upper bounds; a limit can reject a turn, and users retry manually after the stated reset time.
 
@@ -106,7 +122,7 @@ Staging is available at `https://localhost:18443`; its local certificate is not 
 
 ## Migrations and rollback
 
-Migration 002 adds bounded profile fields and conversation organization state while preserving existing titles and messages. New temporary chats expire after 24 hours; hourly and startup cleanup remove expired rows. Migration 003 adds account credentials and account preferences. Migration 004 adds email verification timestamps, single-use link digests and daily mail counters. Take a private PostgreSQL backup and restore-test it before rollback or migration changes.
+Migration 002 adds bounded profile fields and conversation organization state while preserving existing titles and messages. New temporary chats expire after 24 hours; hourly and startup cleanup remove expired rows. Migration 003 adds account credentials and account preferences. Migration 004 adds email verification timestamps, single-use link digests and daily mail counters. Migration 005 records whether an image was used for a turn. Take a private PostgreSQL backup and restore-test it before rollback or migration changes.
 
 Before serving an API version older than migration 002, remove temporary rows or keep that old version out of service. The old API does not filter temporary rows from conversation list and search, so it could expose temporary chats. Rolling back the schema can remove profile, project, and account data. See the [migration and rollback notes in ADR 0002](docs/adr/0002-profile-projects-and-chat-organization.md#migration-and-rollback).
 

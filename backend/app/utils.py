@@ -42,6 +42,7 @@ def request_hash(body: TurnBody, requested_model: str) -> str:
         "content": body.content,
         "model": requested_model,
         "regenerate": body.regenerate,
+        **({"image": body.image} if body.image else {}),
     }
     canonical = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()

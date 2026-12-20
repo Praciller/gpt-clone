@@ -7,3 +7,29 @@ export function appendTextAttachment(draft: string, fileName: string, text: stri
     utf8Bytes: new TextEncoder().encode(content).byteLength,
   }
 }
+
+// Re-encode a single frame to bound the payload and strip camera metadata.
+export async function prepareImage(file: File) {
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 5_000_000) {
+    throw new Error('Choose a JPEG, PNG or WebP image up to 5 MB.')
+  }
+  const bitmap = await createImageBitmap(file).catch(() => { throw new Error('This image could not be opened.') })
+  try {
+    const canvas = document.createElement('canvas')
+    const scale = Math.min(1, 896 / Math.max(bitmap.width, bitmap.height))
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Image processing is unavailable on this browser.')
+    context.fillStyle = 'white'
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    for (const quality of [0.86, 0.68, 0.45]) {
+      const jpeg = canvas.toDataURL('image/jpeg', quality)
+      if (jpeg.length <= 600_000 && jpeg.startsWith('data:image/jpeg;base64,')) return jpeg
+    }
+    throw new Error('Please crop this image or choose a smaller one.')
+  } finally {
+    bitmap.close()
+  }
+}

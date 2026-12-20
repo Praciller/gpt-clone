@@ -33,6 +33,7 @@ class ActiveTurn:
     task: asyncio.Task[None] | None = None
     stop_reason: str | None = None
     slot_target: ModelTarget | None = None
+    image: str | None = None
 
 
 async def build_history(
@@ -151,7 +152,8 @@ async def run_generation(app: FastAPI, active: ActiveTurn) -> None:
                     await persist_message(app, active, content, "streaming")
         else:
             async for delta in active.provider.stream(
-                target, active.history, app.state.settings.max_output_tokens
+                target, active.history, target.output_limit(app.state.settings.max_output_tokens),
+                **({"image": active.image} if active.image else {}),
             ):
                 content += delta
                 await active.queue.put({"type": "delta", "text": delta, "model": target.id})
@@ -191,7 +193,9 @@ async def run_generation(app: FastAPI, active: ActiveTurn) -> None:
         terminal_event = failed_event(
             ApiError(
                 503,
-                f"{target_name} is temporarily unavailable. Switch models or retry shortly.",
+                (f"{target_name} reached its upstream limit. Switch models or retry later."
+                 if provider_error.limited else
+                 f"{target_name} is temporarily unavailable. Switch models or retry shortly."),
                 scope="model",
                 retry_after_seconds=provider_error.retry_after_seconds,
                 model=target_name,

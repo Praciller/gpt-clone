@@ -1175,7 +1175,7 @@ def test_migration_002_and_003_upgrade_existing_rows_and_rerun_safely(settings: 
             assert row["project_id"] is None
             assert row["temporary"] is False
             assert row["display_name"] == row["nickname"] == row["custom_instructions"] == ""
-            assert versions == 4
+            assert versions == 5
         finally:
             await pool.close()
             cleanup = await asyncpg.connect(settings.database_url)
@@ -1185,3 +1185,75 @@ def test_migration_002_and_003_upgrade_existing_rows_and_rerun_safely(settings: 
                 await cleanup.close()
 
     asyncio.run(run())
+
+
+def test_openrouter_is_opt_in_and_rejects_paid_models(monkeypatch):
+    monkeypatch.setenv("CHAT_MODE", "live")
+    monkeypatch.setenv("AI_PROVIDER", "local")
+    monkeypatch.setenv("OPENROUTER_FREE_MODELS", "google/gemma-4-31b-it")
+    with pytest.raises(ValueError, match="FREE_ROUTER_MODELS"):
+        Settings.from_env()
+    monkeypatch.setenv("OPENROUTER_FREE_MODELS", "google/gemma-4-31b-it:free")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="OPENROUTER_API_KEY"):
+        Settings.from_env()
+
+
+def test_router_vision_is_scoped_to_a_single_turn(settings, monkeypatch):
+    from app import providers
+    from app.config import free_router_targets
+
+    _clear_live_usage(settings.database_url)
+    vision = "google/gemma-4-31b-it:free"
+    text = "liquid/lfm-3-1.7b:free"
+    monkeypatch.setenv("OPENROUTER_FREE_MODELS", f"{text},{vision}")
+    monkeypatch.setenv("OPENROUTER_API_KEY", str(uuid4()))
+    live = _live_settings(settings)
+    live = replace(live, targets=live.targets + free_router_targets())
+    captured = []
+
+    def respond(request):
+        assert str(request.url) == "https://openrouter.ai/api/v1/chat/completions"
+        captured.append(json.loads(request.content))
+        if len(captured) == 3:
+            return httpx.Response(429, json={"error": {"message": "busy"}})
+        chunk = {"id": "answer", "model": vision, "created": 1, "object": "chat.completion.chunk",
+                 "choices": [{"index": 0, "delta": {"content": "blue"}, "finish_reason": "stop"}]}
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              text="data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n")
+
+    original = providers.AsyncOpenAI
+    monkeypatch.setattr(providers, "AsyncOpenAI", lambda **kw: original(
+        **kw, http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    ))
+    with TestClient(create_app(live)) as client:
+        session = client.get("/api/session").json()
+        assert session["openRouter"] == {text: {"image": False}, vision: {"image": True}}
+        assert session["model"] == "Primary-Qwen"
+        assert live.targets[-1].api_key not in json.dumps(session)
+        cid = client.post("/api/conversations", json={}).json()["id"]
+        path = f"/api/conversations/{cid}"
+        image = "data:image/jpeg;base64,/9j/4AAQ/9k="
+        turn = {"clientTurnId": str(uuid4()), "model": vision, "content": "Color?", "image": image}
+
+        def send(**overrides):
+            return client.post(path + "/turns", json={**turn, **overrides}, headers={"Origin": "http://testserver"})
+
+        assert send(model=text).status_code == 422
+        assert send(model="Primary-Qwen").status_code == 422
+        assert send(image="https://example.com/photo").status_code == 422
+        assert send(image="data:image/jpeg;base64,bad").status_code == 422
+        assert not captured
+        events, _ = _post_turn(client, cid, **turn)
+        assert events[-1]["type"] == "completed"
+        assert captured[0]["messages"][-1]["content"][-1]["image_url"]["url"] == image
+        assert set(captured[0]["provider"]["max_price"].values()) == {0}
+        assert send(image=None).status_code == 409
+        assert send(clientTurnId=str(uuid4()), image=None, content=None, regenerate=True).status_code == 409
+        saved = client.get(path)
+        assert image not in saved.text and saved.json()["messages"][0]["hadImage"]
+        _post_turn(client, cid, content="Next question", model=text)
+        assert image not in json.dumps(captured[1])
+        events, _ = _post_turn(client, cid, content="One more", model=text)
+        assert events[-1]["type"] == "failed" and events[-1]["model"] == text
+        assert events[-1]["scope"] == "model" and len(captured) == 3

@@ -27,7 +27,8 @@ def local_token_estimate(
         for _, content in history
     )
     prompt_tokens = text_size if target and target.provider == "local" else math.ceil(text_size / 4)
-    return prompt_tokens + settings.max_output_tokens + 128
+    output_limit = target.output_limit(settings.max_output_tokens) if target else settings.max_output_tokens
+    return prompt_tokens + output_limit + 128
 
 
 def quota_error(scope: str, model: str, *, retry_after: int) -> ApiError:

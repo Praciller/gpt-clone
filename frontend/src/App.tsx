@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { api, ApiError, broadcastAuthChange, readEventStream } from './api'
-import { appendTextAttachment, LIVE_INPUT_BYTE_LIMIT } from './attachments'
+import { prepareImage, appendTextAttachment, LIVE_INPUT_BYTE_LIMIT } from './attachments'
 import { useConversationDrafts } from './useConversationDrafts'
 import { Icon } from './Icon'
 import { Composer } from './ChatComposer'
+import { shortModelLabel } from './modelLabel'
 import { Markdown } from './Markdown'
 import type { AuthBootstrap, ConversationSummary, Message, Profile, Project, Session, TurnEvent, Usage, UserPreferences } from './types'
 import { Settings, type SettingsSection } from './Settings'
@@ -20,10 +21,6 @@ type TurnError = {
   scope?: 'model' | 'global'
   retryAfterSeconds?: number
   model?: string
-}
-
-function shortModelLabel(model: string) {
-  return model.split(/[/:]/).at(-1)?.replace(/-\d{4}-\d{2}-\d{2}$/, '') || model
 }
 
 function waitLabel(seconds?: number) {
@@ -320,7 +317,7 @@ export default function App() {
   const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
   const [toast, setToast] = useState('')
   const [isListening, setIsListening] = useState(false)
-  const [files, setFiles] = useState<Record<string, { name: string; text: string }>>({})
+  const [files, setFiles] = useState<Record<string, { name: string; text: string; image?: string }>>({})
   const draftKey = temporaryMode ? 'temporary' : activeConversationId ?? 'new'
   const attached = files[draftKey]
   const removeAttachment = useCallback((key: string) => {
@@ -331,6 +328,7 @@ export default function App() {
       return next
     })
   }, [])
+  const imageFileRef = useRef<HTMLInputElement>(null)
   const textFileRef = useRef<HTMLInputElement>(null)
   const composerInputRef = useRef<HTMLTextAreaElement>(null)
   const { draft: storedDraft, setCurrentDraft: setStoredDraft, setDraftForConversation, activateDraft, getDraftForConversation, restoreDraft, clearConversationDraft } = useConversationDrafts(activeIdRef, composerInputRef)
@@ -744,7 +742,7 @@ export default function App() {
     }
   }, [notify, setCurrentMessages, updateAssistant])
 
-  const sendTurn = useCallback(async (content: string, regenerate: boolean) => {
+  const sendTurn = useCallback(async (content: string, regenerate: boolean, image?: string) => {
     if (sendingRef.current) return
     if (!regenerate && !content.trim()) return
     setTurnError(null)
@@ -806,7 +804,7 @@ export default function App() {
           : message))
       } else {
         const now = new Date().toISOString()
-        const userMessage: Message = { id: newId(), role: 'user', content, status: 'completed', createdAt: now }
+        const userMessage: Message = { id: newId(), role: 'user', content, hadImage: !!image, status: 'completed', createdAt: now }
         const assistantMessage: Message = { id: optimisticAssistantId, role: 'assistant', content: '', status: 'streaming', createdAt: now, model: selectedModel || session?.model }
         setCurrentMessages(conversationId, (current) => [...current, userMessage, assistantMessage])
       }
@@ -821,7 +819,7 @@ export default function App() {
         conversationId,
         regenerate
           ? { clientTurnId, regenerate: true, model: selectedModel || session?.model }
-          : { clientTurnId, content, model: selectedModel || session?.model },
+          : { clientTurnId, content, image, model: selectedModel || session?.model },
         controller.signal,
       )
 
@@ -966,14 +964,20 @@ export default function App() {
       notify('Wait for the current response or stop it before sending another message.')
       return
     }
-    const content = attached ? appendTextAttachment(draft, attached.name, attached.text).content : draft.trim()
+    if (attached?.image && !session?.openRouter?.[currentModel]?.image) {
+      notify('Choose a model that supports images or remove the image.')
+      return
+    }
+    const content = attached?.image
+      ? draft.trim() || 'Describe this image.'
+      : attached ? appendTextAttachment(draft, attached.name, attached.text).content : draft.trim()
     if (!content) return
     if (attached) removeAttachment(draftKey)
     setOpenPopover(null)
     setCurrentDraft('')
     setTurnError(null)
     if (composerInputRef.current) composerInputRef.current.style.height = '0px'
-    void sendTurn(content, false)
+    void sendTurn(content, false, attached?.image)
   }
 
   const chooseSuggestion = (prompt: string) => {
@@ -1124,6 +1128,28 @@ export default function App() {
   const attachTextFile = () => {
     setOpenPopover(null)
     textFileRef.current?.click()
+  }
+
+  const attachImage = () => {
+    setOpenPopover(null)
+    imageFileRef.current?.click()
+  }
+
+  const onImage = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    const navigation = navigationSequenceRef.current
+    const generation = temporaryGenerationRef.current
+    try {
+      const image = await prepareImage(file)
+      if (navigation !== navigationSequenceRef.current || generation !== temporaryGenerationRef.current) return
+      setFiles(current => ({ ...current, [draftKey]: { name: file.name, text: '', image } }))
+      composerInputRef.current?.focus()
+      notify('Image attached for one reply only. Reattach it for a retry.')
+    } catch (error) {
+      notify(asError(error))
+    }
   }
 
   const onTextFile = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -1314,6 +1340,9 @@ export default function App() {
   const currentTitle = isTemporaryConversation ? 'Temporary chat' : conversations.find((item) => item.id === activeConversationId)?.title
   const availableModels = session?.models?.length ? session.models : session ? [session.model] : []
   const currentModel = selectedModel || session?.model || 'GPT'
+  const routerNotice = session?.openRouter?.[currentModel]
+    ? 'OpenRouter and its provider receive your prompt, recent context, attachments and applicable instructions. Avoid sensitive data.'
+    : null
   const alternateModel = turnError?.scope === 'model'
     ? availableModels.find((model) => model !== (turnError.model || currentModel))
     : undefined
@@ -1622,7 +1651,7 @@ export default function App() {
                 ) : messages.length ? messages.map((message, index) => (
                   <article className={`message message-${message.role}`} key={message.id} data-testid={`${message.role}-message`}>
                     {message.role === 'user' ? (
-                      <div className="user-message-content">{message.content}</div>
+                      <div className="user-message-content">{message.hadImage && <small className="image-receipt">Image sent · attachment not saved</small>}{message.content}</div>
                     ) : (
                       <div className="assistant-message-content">
                         {message.content ? (
@@ -1640,7 +1669,7 @@ export default function App() {
                     {message.role === 'assistant' && message.content && message.status !== 'streaming' && (
                       <MessageActions
                         message={message}
-                        canRegenerate={index === messages.length - 1}
+                        canRegenerate={index === messages.length - 1 && !messages[index - 1]?.hadImage}
                         onCopy={copyText}
                         onRegenerate={() => void sendTurn('', true)}
                       />
@@ -1666,6 +1695,8 @@ export default function App() {
                 voiceInputEnabled={voiceInputEnabled}
                 onVoice={toggleVoice}
                 onAttach={attachTextFile}
+                onAttachImage={attachImage}
+                openRouter={session?.openRouter}
                 addOpen={openPopover === 'add'}
                 onToggleAdd={() => setOpenPopover((value) => value === 'add' ? null : 'add')}
                 inputRef={composerInputRef}
@@ -1684,7 +1715,7 @@ export default function App() {
                 readAloudEnabled={readAloudEnabled}
                 onOpenVoiceSettings={() => openSettings('voice')}
               />
-              <p className="disclaimer">GPT replies are generated by the selected model and can be inaccurate. Avoid sharing passwords or payment details.</p>
+              <p className="disclaimer">{routerNotice || 'GPT replies are generated by the selected model and can be inaccurate. Avoid sharing passwords or payment details.'}</p>
             </div>
           </section>
         ) : (
@@ -1709,6 +1740,8 @@ export default function App() {
                   voiceInputEnabled={voiceInputEnabled}
                   onVoice={toggleVoice}
                   onAttach={attachTextFile}
+                onAttachImage={attachImage}
+                openRouter={session?.openRouter}
                   addOpen={openPopover === 'add'}
                   onToggleAdd={() => setOpenPopover((value) => value === 'add' ? null : 'add')}
                   inputRef={composerInputRef}
@@ -1738,11 +1771,12 @@ export default function App() {
                 ))}
               </div>
             </div>
-            <p className="disclaimer home-privacy-note">GPT is an independent chat interface powered by the selected model. Replies can be inaccurate; avoid sharing passwords or payment details.</p>
+            <p className="disclaimer home-privacy-note">{routerNotice || 'GPT is an independent chat interface powered by the selected model. Replies can be inaccurate; avoid sharing passwords or payment details.'}</p>
           </section>
         )}
       </main>
 
+      {session?.openRouter?.[currentModel]?.image && <input ref={imageFileRef} className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Upload image" onChange={event => void onImage(event)} />}
       <input ref={textFileRef} className="sr-only" type="file" accept=".txt,.md,.csv,.json,text/plain,text/markdown,text/csv,application/json" onChange={(event) => void onTextFile(event)} />
 
       {dialog && (

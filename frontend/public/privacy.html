@@ -33,7 +33,7 @@
 
         <section class="privacy-section" id="information" aria-labelledby="information-title">
           <h2 id="information-title">Information the service handles</h2>
-          <p>GPT Dream Chat is an independent application and is not affiliated with or endorsed by OpenAI. The public demo runs self-hosted Qwen models on CPU servers. The browser sends chat requests to this service’s API, which stores workspace data in PostgreSQL.</p>
+          <p>GPT Dream Chat is an independent application and is not affiliated with or endorsed by OpenAI. The public demo defaults to self-hosted Qwen models on CPU servers and offers optional third-party models. The browser sends chat requests to this service’s API, which stores workspace data in PostgreSQL.</p>
           <ul>
             <li><strong>Guest workspace:</strong> a hash of a random session token, profile fields, projects, conversation metadata, and messages. Guest data belongs to that browser session.</li>
             <li><strong>Account workspace:</strong> account email and sign-in provider, account profile and preferences, projects, conversations, and messages. Account chats and preferences are available across devices after sign-in.</li>
@@ -58,7 +58,8 @@
 
         <section class="privacy-section" id="models-voice" aria-labelledby="models-title">
           <h2 id="models-title">Chat models and voice tools</h2>
-          <p>On the public demo, chat prompts and relevant saved chat history are sent to the service’s private, self-hosted Qwen CPU model servers to produce a reply. The local demo uses deterministic sample responses. Model configuration is server-side.</p>
+          <p>Qwen requests stay on our own model servers. If you select an OpenRouter model, we send your prompt, recent conversation context, applicable instructions and attachments to OpenRouter and the provider serving that model. This includes recent messages written before you switched models. Their retention and processing practices may differ from ours. See <a href="https://openrouter.ai/privacy" rel="noreferrer">OpenRouter’s privacy policy</a>. Changing models does not send any messages by itself.</p>
+          <p>Text attachments become part of your message. When image input is available, the browser resizes and re-encodes the image as JPEG. Our application records that an image was used and saves the text of the exchange. Image bytes are only submitted for that turn and are excluded from saved history. The local demo uses deterministic sample responses. Model configuration is server-side.</p>
           <p>For saved, non-temporary chats on live models, saved custom instructions are also sent with the request and count toward the context limit. Demo and Temporary chats do not include saved custom instructions.</p>
           <p>Voice dictation uses the browser’s speech-recognition service. Depending on the browser, audio may be processed by a service configured on your device; GPT Dream Chat receives recognized text only after you send it. Read-aloud uses browser speech synthesis, and available voices or audio processing may involve remote services. The app sends no raw microphone recording to its chat API.</p>
         </section>

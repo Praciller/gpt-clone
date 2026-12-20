@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 type LimitMode = 'none' | 'model' | 'global' | 'payload'
 
 async function installMockApi(page: Page, options: {
+  openRouter?: Record<string, { image: boolean }>
   limit?: LimitMode
   delayedStream?: boolean
   createDelayMs?: number
@@ -17,11 +18,12 @@ async function installMockApi(page: Page, options: {
   googleConfigured?: boolean
   authUser?: { id: string; email: string; provider: 'email' | 'google' }
 } = {}) {
-  await page.addInitScript(({ limit, delayedStream, createDelayMs, limitDelayMs, stopDelayMs, sessionDelayMs, sseModelLimit, hangAfterTerminal, seedConversations, googleConfigured, authUser }) => {
+  await page.addInitScript(({ openRouter, limit, delayedStream, createDelayMs, limitDelayMs, stopDelayMs, sessionDelayMs, sseModelLimit, hangAfterTerminal, seedConversations, googleConfigured, authUser }) => {
     const config = {
       mode: 'live',
       model: 'Qwen3-1.7B',
-      models: ['Qwen3-1.7B', 'Qwen3-0.6B'],
+      models: ['Qwen3-1.7B', 'Qwen3-0.6B', ...Object.keys(openRouter ?? {})],
+      openRouter,
       limit,
       delayedStream,
       createDelayMs,
@@ -265,6 +267,7 @@ async function installMockApi(page: Page, options: {
       return jsonResponse({ detail: 'Unmocked API route.' }, 404)
     }
   }, {
+    openRouter: options.openRouter,
     limit: options.limit ?? 'none',
     delayedStream: options.delayedStream ?? false,
     createDelayMs: options.createDelayMs ?? 0,
@@ -667,4 +670,36 @@ test('live attachment guard measures the assembled UTF-8 payload including its l
   await expect(page.getByRole('status')).toContainText('3,500-byte live input limit')
   await expect(page.getByTestId('composer-input')).toHaveValue('Existing Thai context: เมืองไทย')
   expect(await turnRequests(page)).toHaveLength(0)
+})
+
+test('free models have distinct labels and only vision models can submit an image', async ({ page }) => {
+  const vision = 'google/gemma-4-31b-it:free'
+  await mockPage(page, { openRouter: { [vision]: { image: true }, 'liquid/lfm-3-1.7b:free': { image: false } } })
+  await page.setViewportSize({ width: 390, height: 844 })
+  const choose = async (label: RegExp) => {
+    await page.getByTestId('model-selector').click()
+    await page.getByRole('radio', { name: label }).click()
+  }
+  await choose(/lfm-3-1.7b/)
+  await expect(page.getByTestId('model-selector')).toContainText('lfm-3-1.7b')
+  await expect(page.getByText(/OpenRouter and its provider/)).toBeVisible()
+  await expect(page.getByLabel('Upload image')).toHaveCount(0)
+  await choose(/gemma-4-31b-it/)
+  await page.getByRole('button', { name: 'Add context' }).click()
+  const picker = page.waitForEvent('filechooser')
+  await page.getByRole('menuitem', { name: 'Attach an image' }).click()
+  const png = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1])
+  await (await picker).setFiles({ name: 'sample.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+  await expect(page.getByLabel('Remove attached file')).toBeVisible()
+  await choose(/Qwen3-1.7B/)
+  await page.getByTestId('send-button').click()
+  await expect(page.getByText(/Choose a model that supports images/)).toBeVisible()
+  expect(await turnRequests(page)).toHaveLength(0)
+  await choose(/gemma-4-31b-it/)
+  await page.getByTestId('send-button').click()
+  await expect.poll(async () => (await turnRequests(page)).length).toBe(1)
+  const [turn] = await turnRequests(page)
+  expect(turn.model).toBe(vision)
+  expect(turn.image).toMatch(/^data:image\/jpeg;base64,/)
+  expect(turn.content).toBe('Describe this image.')
 })

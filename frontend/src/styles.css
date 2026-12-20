@@ -479,3 +479,6 @@ button:disabled { cursor: not-allowed; opacity: .48; }
   top: calc(100% + 10px);
   bottom: auto;
 }
+
+.image-receipt { display: block; margin-bottom: 4px; color: var(--muted); font-size: 12px; }
+.composer-model-selector .model-button span { max-width: min(31vw, 175px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

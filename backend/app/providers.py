@@ -4,7 +4,7 @@ import json
 from collections.abc import AsyncIterator
 
 import httpx
-from openai import APIError, AsyncOpenAI
+from openai import APIError, AsyncOpenAI, RateLimitError
 
 from app.config import ModelTarget, Settings
 from app.demo import DemoProvider
@@ -16,7 +16,8 @@ SYSTEM_INSTRUCTIONS = (
 
 
 class ProviderError(Exception):
-    def __init__(self, model: str, retry_after_seconds: int = 30):
+    def __init__(self, model: str, retry_after_seconds: int = 30, *, limited: bool = False):
+        self.limited = limited
         super().__init__("The selected model is temporarily unavailable.")
         self.model = model
         self.retry_after_seconds = retry_after_seconds
@@ -53,7 +54,10 @@ class LiveProvider:
         target: ModelTarget,
         history: list[tuple[str, str]],
         max_output_tokens: int,
+        *, image: str | None = None,
     ) -> AsyncIterator[str]:
+        if image and not target.accepts_images:
+            raise ProviderError(target.id)
         if target.provider == "local":
             async for delta in self._stream_local(target, history, max_output_tokens):
                 yield delta
@@ -64,7 +68,7 @@ class LiveProvider:
                 yield delta
             return
 
-        async for delta in self._stream_chat_completions(target, history, max_output_tokens):
+        async for delta in self._stream_chat_completions(target, history, max_output_tokens, image):
             yield delta
 
     async def _stream_responses(
@@ -102,24 +106,46 @@ class LiveProvider:
         target: ModelTarget,
         history: list[tuple[str, str]],
         max_output_tokens: int,
+        image: str | None,
     ) -> AsyncIterator[str]:
         client = self._openai_clients[target.id]
         messages = [{"role": "system", "content": SYSTEM_INSTRUCTIONS}]
         messages.extend({"role": role, "content": content} for role, content in history)
+        router = target.provider == "openrouter"
+        if image:
+            messages[-1] = {"role": "user", "content": [
+                {"type": "text", "text": history[-1][1]},
+                {"type": "image_url", "image_url": {"url": image}},
+            ]}
+        options = {
+            "provider": {"max_price": {"prompt": 0, "completion": 0, "image": 0, "request": 0}},
+            "reasoning": {"exclude": True},
+        } if router else None
+        finished = False
         try:
             stream = await client.chat.completions.create(
                 model=target.id,
                 messages=messages,
+                extra_body=options,
                 max_tokens=max_output_tokens,
                 stream=True,
             )
             async for chunk in stream:
+                if getattr(chunk, "error", None):
+                    raise ProviderError(target.id)
                 if not chunk.choices:
                     continue
-                content = chunk.choices[0].delta.content
+                choice = chunk.choices[0]
+                if choice.finish_reason in {"error", "content_filter"}:
+                    raise ProviderError(target.id)
+                finished |= choice.finish_reason in {"stop", "length"}
+                content = choice.delta.content
                 if isinstance(content, str) and content:
                     yield content
-            return
+            if router and not finished:
+                raise ProviderError(target.id)
+        except RateLimitError as exc:
+            raise ProviderError(target.id, 60, limited=True) from exc
         except (APIError, httpx.HTTPError, TimeoutError) as exc:
             raise ProviderError(target.id) from exc
 

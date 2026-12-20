@@ -3,6 +3,8 @@ services:
     environment:
       CHAT_MODE: live
       AI_PROVIDER: local
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_FREE_MODELS: ${OPENROUTER_FREE_MODELS:-}
       AI_API_STYLE: chat_completions
       AI_MODEL: Qwen3-1.7B
       AI_BASE_URL: http://llm:8080/v1

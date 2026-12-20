@@ -2,6 +2,7 @@ export type Session = {
   mode: 'demo' | 'live'
   model: string
   models: string[]
+  openRouter?: Record<string, { image: boolean }>
 }
 
 export type AuthUser = {
@@ -66,6 +67,7 @@ export type Conversation = ConversationSummary & {
 }
 
 export type Message = {
+  hadImage?: boolean
   id: string
   role: 'user' | 'assistant'
   content: string

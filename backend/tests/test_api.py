@@ -1092,7 +1092,7 @@ def test_live_provider_keeps_saved_preferences_in_user_role(settings: Settings):
     async def run() -> list[dict[str, object]]:
         provider = LiveProvider(live)
         target = live.targets[0]
-        original = provider._local_clients[target.id]
+        original = provider._http_clients[target.id]
         await original.aclose()
         captured: dict[str, object] = {}
 
@@ -1107,7 +1107,7 @@ def test_live_provider_keeps_saved_preferences_in_user_role(settings: Settings):
                 ).encode(),
             )
 
-        provider._local_clients[target.id] = httpx.AsyncClient(
+        provider._http_clients[target.id] = httpx.AsyncClient(
             transport=httpx.MockTransport(respond), trust_env=False
         )
         try:
@@ -1194,7 +1194,7 @@ def test_migration_002_and_003_upgrade_existing_rows_and_rerun_safely(settings: 
             assert row["project_id"] is None
             assert row["temporary"] is False
             assert row["display_name"] == row["nickname"] == row["custom_instructions"] == ""
-            assert versions == 5
+            assert versions == 6
         finally:
             await pool.close()
             cleanup = await asyncpg.connect(settings.database_url)
@@ -1276,3 +1276,72 @@ def test_router_vision_is_scoped_to_a_single_turn(settings, monkeypatch):
         events, _ = _post_turn(client, cid, content="One more", model=text)
         assert events[-1]["type"] == "failed" and events[-1]["model"] == text
         assert events[-1]["scope"] == "model" and len(captured) == 3
+
+
+def test_gemini_upload_consent_stream_and_persistence(settings, monkeypatch):
+    import base64
+    from app import providers
+
+    _clear_live_usage(settings.database_url)
+    monkeypatch.setenv("AI_PROVIDER", "local")
+    monkeypatch.setenv("GEMINI_VISION_ENABLED", "true")
+    assert Settings.from_env().model_ids == ["GPT Demo"]
+    monkeypatch.setenv("CHAT_MODE", "live")
+    monkeypatch.setenv("GEMINI_API_KEY", str(uuid4()))
+    target = Settings.from_env().targets[-1]
+    live = _live_settings(settings)
+    live = replace(live, targets=live.targets + (target,))
+    captured = []
+
+    def respond(request):
+        assert request.url.host == "generativelanguage.googleapis.com"
+        assert request.headers["x-goog-api-key"] == target.api_key
+        assert target.api_key not in str(request.url)
+        captured.append(json.loads(request.content))
+        if len(captured) == 4:
+            return httpx.Response(429)
+        part = {"content": {"parts": [{"thought": True, "text": "internal"}, {"text": "answer"}]}}
+        if len(captured) != 3:
+            part["finishReason"] = "STOP"
+        return httpx.Response(200, text="data: " + json.dumps({"candidates": [part]}) + "\n\n")
+
+    original = httpx.AsyncClient
+
+    def factory(config):
+        # Intercept the upstream HTTP boundary without opening network connections.
+        monkeypatch.setattr(providers.httpx, "AsyncClient", lambda **kw: original(
+            transport=httpx.MockTransport(respond), **kw
+        ))
+        return providers.LiveProvider(config)
+
+    with TestClient(create_app(live, provider_factory=factory)) as client:
+        session = client.get("/api/session")
+        assert session.json()["geminiModel"] == target.id and target.api_key not in session.text
+        path = "/api/conversations/" + client.post("/api/conversations", json={}).json()["id"]
+        doc = "data:application/pdf;base64," + base64.b64encode(b"%PDF-1.4\nsample\n%%EOF").decode()
+        image = "data:image/jpeg;base64,/9j/4AAQ/9k="
+        turn = {"clientTurnId": str(uuid4()), "model": target.id, "content": "Read", "pdf": doc}
+
+        def send(**overrides):
+            return client.post(path + "/turns", json={**turn, **overrides}, headers={"Origin": "http://testserver"})
+
+        assert send().status_code == 403
+        turn["geminiConsent"] = True
+        assert send(model="Primary-Qwen").status_code == 422
+        assert send(pdf="https://example.com/example.pdf").status_code == 422
+        assert send(pdf=doc[:-5]).status_code == 422
+        assert send(image=image).status_code == 422
+        assert not captured
+        events = _events(send())
+        assert events[-1]["type"] == "completed" and "internal" not in str(events)
+        assert captured[0]["contents"][-1]["parts"][0]["inlineData"]["mimeType"] == "application/pdf"
+        assert send(pdf=None).status_code == 409
+        assert send(clientTurnId=str(uuid4()), pdf=None, regenerate=True, content=None).status_code == 409
+        assert _events(send(clientTurnId=str(uuid4()), pdf=None, image=image))[-1]["type"] == "completed"
+        assert captured[1]["contents"][-1]["parts"][0]["inlineData"]["mimeType"] == "image/jpeg"
+        assert "inlineData" not in json.dumps(captured[1]["contents"][:-1])
+        saved = client.get(path)
+        assert saved.json()["messages"][0]["hadPdf"] and doc not in saved.text and image not in saved.text
+        assert _events(send(clientTurnId=str(uuid4()), pdf=None))[-1]["type"] == "failed"
+        limited = _events(send(clientTurnId=str(uuid4()), pdf=None))[-1]
+        assert limited["type"] == "failed" and limited["scope"] == "model" and limited["model"] == target.id

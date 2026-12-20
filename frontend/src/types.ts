@@ -2,6 +2,7 @@ export type Session = {
   mode: 'demo' | 'live'
   model: string
   models: string[]
+  geminiModel?: string
   openRouter?: Record<string, { image: boolean }>
 }
 
@@ -67,6 +68,7 @@ export type Conversation = ConversationSummary & {
 }
 
 export type Message = {
+  hadPdf?: boolean
   hadImage?: boolean
   id: string
   role: 'user' | 'assistant'

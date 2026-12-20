@@ -49,7 +49,7 @@ class ModelTarget:
     accepts_images: bool = False
 
     def output_limit(self, default: int) -> int:
-        return 768 if self.provider == "openrouter" else default
+        return 768 if self.provider in {"openrouter", "google_ai_studio"} else default
 
 
 # Only explicit, free variants. Pin the endpoint so a custom base URL cannot receive this key.
@@ -220,6 +220,16 @@ class Settings:
         targets = (primary, fallback) if fallback else (primary,)
         if mode == "live":
             targets += free_router_targets()
+            if _env_bool("GEMINI_VISION_ENABLED", False):
+                key = _read_secret("GEMINI_API_KEY")
+                if not key:
+                    raise ValueError("GEMINI_API_KEY is required for Gemini vision")
+                targets += (ModelTarget(
+                    id="gemini-3.5-flash-lite", provider="google_ai_studio", api_key=key,
+                    base_url="https://generativelanguage.googleapis.com/v1beta",
+                    api_style="generate_content", timeout_seconds=75, disable_thinking=False,
+                    accepts_images=True,
+                ),)
             if len({target.id for target in targets}) != len(targets):
                 raise ValueError("Configured model IDs must be unique")
         local_targets = any(target.provider == "local" for target in targets)

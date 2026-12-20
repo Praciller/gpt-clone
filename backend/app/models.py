@@ -144,6 +144,25 @@ class TurnBody(BaseModel):
     regenerate: bool = False
     model: str | None = Field(default=None, min_length=1, max_length=120)
     image: StrictStr | None = Field(default=None, max_length=600_000, repr=False)
+    pdf: StrictStr | None = Field(default=None, max_length=5_333_364, repr=False)
+    gemini_consent: StrictBool = Field(default=False, alias="geminiConsent")
+
+    @field_validator("pdf")
+    @classmethod
+    def check_inline_pdf(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        prefix = "data:application/pdf;base64,"
+        if not value.startswith(prefix):
+            raise ValueError("Only inline PDF documents are accepted")
+        try:
+            data = base64.b64decode(value[len(prefix):], validate=True)
+        except (ValueError, binascii.Error) as exc:
+            raise ValueError("Invalid PDF encoding") from exc
+        if (len(data) > 4_000_000 or not data.startswith(b"%PDF-")
+                or b"%%EOF" not in data[-1024:] or b"/Encrypt" in data):
+            raise ValueError("Choose an unencrypted PDF up to 4 MB")
+        return value
 
     @field_validator("image")
     @classmethod
@@ -165,9 +184,11 @@ class TurnBody(BaseModel):
     def validate_turn_shape(self) -> "TurnBody":
         if self.content is not None and "\x00" in self.content:
             raise ValueError("content contains an invalid character")
+        if self.image and self.pdf:
+            raise ValueError("One attachment per message")
         if self.regenerate:
-            if self.image is not None:
-                raise ValueError("Send an image in a new turn")
+            if self.image or self.pdf:
+                raise ValueError("Send attachments in a new turn")
             if self.content is not None and self.content.strip():
                 raise ValueError("regenerate requests must not include content")
         elif self.content is None or not self.content.strip():

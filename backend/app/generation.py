@@ -34,6 +34,7 @@ class ActiveTurn:
     stop_reason: str | None = None
     slot_target: ModelTarget | None = None
     image: str | None = None
+    pdf: str | None = None
 
 
 async def build_history(
@@ -154,6 +155,7 @@ async def run_generation(app: FastAPI, active: ActiveTurn) -> None:
             async for delta in active.provider.stream(
                 target, active.history, target.output_limit(app.state.settings.max_output_tokens),
                 **({"image": active.image} if active.image else {}),
+                **({"pdf": active.pdf} if active.pdf else {}),
             ):
                 content += delta
                 await active.queue.put({"type": "delta", "text": delta, "model": target.id})

@@ -29,3 +29,11 @@ class ApiError(Exception):
         if self.model is not None:
             result["model"] = self.model
         return result
+
+
+class ProviderError(Exception):
+    def __init__(self, model: str, retry_after_seconds: int = 30, *, limited: bool = False):
+        self.limited = limited
+        super().__init__("The selected model is temporarily unavailable.")
+        self.model = model
+        self.retry_after_seconds = retry_after_seconds

@@ -35,12 +35,16 @@ export type IconName =
   | 'user'
   | 'keyboard'
   | 'grid'
+  | 'plugin'
+  | 'github'
   | 'briefcase'
   | 'zap'
   | 'panel'
   | 'logout'
 
 const paths: Record<IconName, ReactNode> = {
+  plugin: <><path d="m14 7 4-4m-1 7 4-4M7 17l-4 4M8 4l12 12M9 5 5 9a7 7 0 0 0 10 10l4-4" /></>,
+  github: <><path d="M8 21v-3c-4 1-4-2-5-2m13 5v-4c0-1-.4-1.6-1-2 4-.5 6-2.1 6-6 0-1.6-.6-3-1.5-4 .3-1 .3-2 0-3-1.5 0-3 .9-4 1.5a14 14 0 0 0-7 0C7 2.7 6 2 4.5 2c-.3 1-.3 2 0 3C3.6 6 3 7.4 3 9c0 3.9 2 5.5 6 6-.6.4-1 1-1 2" /></>,
   menu: <><path d="M4 7h16M4 12h16M4 17h16" /></>,
   search: <><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 4.2 4.2" /></>,
   plus: <><path d="M12 5v14M5 12h14" /></>,

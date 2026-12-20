@@ -3,6 +3,8 @@ services:
     environment:
       CHAT_MODE: live
       AI_PROVIDER: local
+      GEMINI_VISION_ENABLED: ${GEMINI_VISION_ENABLED:-false}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       OPENROUTER_FREE_MODELS: ${OPENROUTER_FREE_MODELS:-}
       AI_API_STYLE: chat_completions

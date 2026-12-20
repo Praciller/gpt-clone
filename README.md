@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Praciller/gpt-clone/actions/workflows/ci.yml/badge.svg)](https://github.com/Praciller/gpt-clone/actions/workflows/ci.yml) · [Source repository](https://github.com/Praciller/gpt-clone)
 
-GPT is an independent, bilingual chat application with streamed replies, saved conversations, projects, temporary chats, profile personalization, and privacy controls. It is not affiliated with or endorsed by OpenAI. The local default is a deterministic demo service; the public site defaults to self-hosted CPU Qwen models with optional free OpenRouter models.
+GPT is an independent, bilingual chat application with streamed replies, saved conversations, projects, temporary chats, profile personalization, and privacy controls. It is not affiliated with or endorsed by OpenAI. The local default is a deterministic demo service; the public site defaults to self-hosted CPU Qwen models with optional free OpenRouter and Gemini models.
 
 **Try the public demo:** [gpt.dreamlogsdata.com](https://gpt.dreamlogsdata.com). CPU inference can take longer than the local demo to answer.
 
@@ -18,6 +18,9 @@ Product details: [About GPT Dream Chat](https://gpt.dreamlogsdata.com/about.html
 2. Try a bilingual prompt: “Plan one relaxed day in Bangkok with food and transit tips. / ช่วยวางแผนเที่ยวกรุงเทพฯ แบบสบาย ๆ หนึ่งวัน พร้อมร้านอาหารและการเดินทางด้วย”
 3. Use a chat’s menu to pin or archive it. Create a project from the sidebar and start a chat in that project.
 4. Open the profile menu and visit Account, Personalization, Appearance, Voice, and Usage. Set a nickname or custom instructions. The Temporary button is in the page’s upper-right corner; temporary chats never appear in history or search and expire after 24 hours.
+
+5. Choose **+ → Add photos & files** and select a sample PDF. Select **Use Gemini** if prompted, ask a question, review the data notice and send. Use synthetic data only.
+6. Open **Plugins → GitHub → Use example → Preview**. Check the public project summary, select **Add to chat**, then ask what language the repository uses. Wikipedia accepts exact English and Thai article titles.
 
 Create an account with a unique email/password to keep account chats and settings available across devices. Passwords must be 12–128 characters. Google sign-in appears when the deployment has a Google Identity Services client ID configured. On the public site, choose **Sign up**, enter your email and follow the verification link to set your password. Use **Forgot password?** from the sign-in screen to recover access. Both links expire after 15 minutes. Google and email accounts are not automatically linked. Signing in does not merge guest data; signing out returns this device to its existing guest session.
 
@@ -67,7 +70,8 @@ flowchart LR
   N -->|SSE without buffering| A[FastAPI modular monolith]
   A --> P[(PostgreSQL · accounts, sessions, and chat data)]
   A -. default live mode .-> L[Private CPU Qwen llama.cpp servers]
-  A -. selected free model .-> R[OpenRouter and inference provider]
+  A -. optional inference .-> R[OpenRouter and inference provider]
+  A -. optional inline files .-> G[Google AI Studio]
   C[Caddy · HTTPS for public serving] --> N
 ```
 
@@ -95,18 +99,27 @@ Open [the local inbox](http://127.0.0.1:8025) for manual checks with synthetic a
 
 The live configuration runs Qwen3-1.7B and Qwen3-0.6B GGUF models through the OpenAI-compatible llama.cpp API. Model servers are private Compose services. Input context is limited to 3,500 bytes and output to 256 tokens. The local servers handle one generation per model and two total generations at once. Model errors do not trigger automatic retries or a model change.
 
+#### Optional Gemini and public plugins
+
+Enable Gemini 3.5 Flash-Lite only on an unbilled [Google AI Studio](https://aistudio.google.com/api-keys) project. Set `GEMINI_VISION_ENABLED=true` and `GEMINI_API_KEY` in the server environment. Never attach billing to this key's project for the free deployment. The app cannot detect a later billing change. Check [Google's terms](https://ai.google.dev/gemini-api/terms), [available regions](https://ai.google.dev/gemini-api/docs/available-regions) and [pricing](https://ai.google.dev/gemini-api/docs/pricing) before enabling it. This professional demo uses self-attestation for adults in eligible regions. It does not verify age or geolocation.
+
+The first Gemini send on a page asks for confirmation. Google receives the prompt, relevant text history, applicable instructions and any uploaded document. Google can review and use free-tier input and output to improve products. Only use public or synthetic files. Image and PDF bytes stay out of conversation history. Text, extracted answers and a file-type flag persist. Retry by attaching the original again. The server checks format and size, then Google parses the document. A malformed, encrypted or complex document may be rejected. Usage counters reserve estimates, including a fixed PDF allowance, and do not measure provider billing.
+
+The GitHub and Wikipedia plugins fetch public metadata or article introductions directly in the browser without OAuth, private repository access or write permissions. The lookup goes to the chosen source. Users can inspect it before adding it as text to their next prompt. These services can throttle requests independently. See [ADR 0005](docs/adr/0005-multimodal-input.md).
+
 #### Optional free OpenRouter models
 
 Use a dedicated key with a $0 spending limit. Set `OPENROUTER_API_KEY` and `OPENROUTER_FREE_MODELS=nvidia/nemotron-3.5-lightning:free,liquid/lfm-3-1.7b:free` in the server's ignored environment file. Leave the model list empty to disable external inference. Demo mode ignores these options. The server pins the destination and free model IDs, caps routing prices at zero, and disables SDK retries. [Free model availability and limits](https://openrouter.ai/collections/free-models/) can change independently of the application's usage counters.
 
-| Input | Qwen and OpenRouter text models | Enabled vision models |
+| Input | Qwen and OpenRouter text models | Gemini 3.5 Flash-Lite |
 | --- | --- | --- |
 | Prompt, TXT, Markdown, CSV, JSON | Text, 3,500 bytes including instructions and file label | Same text budget |
 | JPEG, PNG, WebP | Unavailable | One image up to 5 MB, resized in the browser to a JPEG up to 896 px |
-| PDF, audio, video, arbitrary URLs | Unavailable | Unavailable |
+| PDF | Unavailable | One unencrypted PDF up to 4 MB |
+| Audio files, video, arbitrary URLs | Unavailable | Unavailable |
 | Output | Streamed text, up to 256 tokens locally or 768 on OpenRouter | Streamed text |
 
-The model selector reads capabilities from `GET /api/session`. Choosing a remote model sends the next prompt, relevant history (including earlier local turns), applicable custom instructions and attachments to OpenRouter and its inference provider. Image data is transient. Reattach images to retry. The app stores an image flag, the prompt and the reply. It rejects image URLs and attempts to send images to text models.
+The model selector reads capabilities from `GET /api/session`. Choosing an OpenRouter model sends the next prompt, relevant history (including earlier local turns), applicable custom instructions and attachments to OpenRouter and its inference provider. Image data is transient. Reattach images to retry. The app stores an image flag, the prompt and the reply. It rejects image URLs and attempts to send images to text models.
 
 Before enabling a vision ID in production, run a private staging request with a synthetic image and verify the streamed answer, model, and zero cost. If the provider is unavailable, omit that ID. To roll back, clear the model list and recreate only the API. Keep migration 005 in place.
 
@@ -122,7 +135,7 @@ Staging is available at `https://localhost:18443`; its local certificate is not 
 
 ## Migrations and rollback
 
-Migration 002 adds bounded profile fields and conversation organization state while preserving existing titles and messages. New temporary chats expire after 24 hours; hourly and startup cleanup remove expired rows. Migration 003 adds account credentials and account preferences. Migration 004 adds email verification timestamps, single-use link digests and daily mail counters. Migration 005 records whether an image was used for a turn. Take a private PostgreSQL backup and restore-test it before rollback or migration changes.
+Migration 002 adds bounded profile fields and conversation organization state while preserving existing titles and messages. New temporary chats expire after 24 hours; hourly and startup cleanup remove expired rows. Migration 003 adds account credentials and account preferences. Migration 004 adds email verification timestamps, single-use link digests and daily mail counters. Migrations 005 and 006 record whether an image or PDF was used for a turn. Take a private PostgreSQL backup and restore-test it before rollback or migration changes.
 
 Before serving an API version older than migration 002, remove temporary rows or keep that old version out of service. The old API does not filter temporary rows from conversation list and search, so it could expose temporary chats. Rolling back the schema can remove profile, project, and account data. See the [migration and rollback notes in ADR 0002](docs/adr/0002-profile-projects-and-chat-organization.md#migration-and-rollback).
 
@@ -134,7 +147,7 @@ For a quick product review, try these checks with a fresh guest session.
 
 | Action | Expected behavior | Automated coverage |
 | --- | --- | --- |
-| Open Templates, send a prompt, then choose Tools → Voice tools | The original chat stays open. Escape dismisses the panel. | [Sidebar and mobile controls](tests/e2e/controls.spec.ts) |
+| Open Templates, send a prompt, then press the waveform button | The original chat stays open. Escape dismisses the panel. | [Sidebar and mobile controls](tests/e2e/controls.spec.ts) |
 | Attach a text file, type a question and remove the file | The question stays intact. Only the remaining text is sent. | [Draft and attachment behavior](tests/e2e/controls.spec.ts) |
 | Stop while the first chat is being created | The prompt returns to the composer and inference never starts. | [Delayed requests and model limits](tests/e2e/limits.spec.ts) |
 | Delete a chat while search is loading | Late results cannot put the deleted chat back in history. | [History and search](tests/e2e/history.spec.ts) |

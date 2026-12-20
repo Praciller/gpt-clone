@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 type LimitMode = 'none' | 'model' | 'global' | 'payload'
 
 async function installMockApi(page: Page, options: {
+  geminiModel?: string
   openRouter?: Record<string, { image: boolean }>
   limit?: LimitMode
   delayedStream?: boolean
@@ -18,11 +19,12 @@ async function installMockApi(page: Page, options: {
   googleConfigured?: boolean
   authUser?: { id: string; email: string; provider: 'email' | 'google' }
 } = {}) {
-  await page.addInitScript(({ openRouter, limit, delayedStream, createDelayMs, limitDelayMs, stopDelayMs, sessionDelayMs, sseModelLimit, hangAfterTerminal, seedConversations, googleConfigured, authUser }) => {
+  await page.addInitScript(({ geminiModel, openRouter, limit, delayedStream, createDelayMs, limitDelayMs, stopDelayMs, sessionDelayMs, sseModelLimit, hangAfterTerminal, seedConversations, googleConfigured, authUser }) => {
     const config = {
       mode: 'live',
       model: 'Qwen3-1.7B',
-      models: ['Qwen3-1.7B', 'Qwen3-0.6B', ...Object.keys(openRouter ?? {})],
+      models: ['Qwen3-1.7B', 'Qwen3-0.6B', ...Object.keys(openRouter ?? {}), ...(geminiModel ? [geminiModel] : [])],
+      geminiModel,
       openRouter,
       limit,
       delayedStream,
@@ -267,6 +269,7 @@ async function installMockApi(page: Page, options: {
       return jsonResponse({ detail: 'Unmocked API route.' }, 404)
     }
   }, {
+    geminiModel: options.geminiModel,
     openRouter: options.openRouter,
     limit: options.limit ?? 'none',
     delayedStream: options.delayedStream ?? false,
@@ -702,4 +705,36 @@ test('free models have distinct labels and only vision models can submit an imag
   expect(turn.model).toBe(vision)
   expect(turn.image).toMatch(/^data:image\/jpeg;base64,/)
   expect(turn.content).toBe('Describe this image.')
+})
+
+test('PDF upload needs a capable model and consent before sending anything', async ({ page }) => {
+  const geminiModel = 'gemini-3.5-flash-lite'
+  await mockPage(page, { geminiModel })
+  const addPdf = async (value: string) => {
+    await page.getByRole('button', { name: 'Add context' }).click()
+    const picker = page.waitForEvent('filechooser')
+    await page.getByRole('menuitem', { name: 'Add photos & files' }).click()
+    await (await picker).setFiles({ name: 'report.pdf', mimeType: 'application/pdf', buffer: Buffer.from(value) })
+  }
+  await addPdf('not a pdf')
+  await expect(page.getByText(/complete PDF/)).toBeVisible()
+  await addPdf('%PDF-1.4\n/Encrypt\n%%EOF')
+  await expect(page.getByText(/unencrypted PDF/)).toBeVisible()
+  await addPdf('%PDF-1.4\nSample\n%%EOF')
+  await page.getByTestId('composer-input').fill('What is in the report?')
+  await page.getByTestId('send-button').click()
+  await expect(page.getByText('Choose Gemini or remove the PDF.')).toBeVisible()
+  await page.getByRole('button', { name: 'Use Gemini' }).click()
+  await page.getByTestId('send-button').click()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByTestId('composer-input')).toHaveValue('What is in the report?')
+  expect(await turnRequests(page)).toHaveLength(0)
+  await page.getByTestId('send-button').click()
+  await page.getByRole('button', { name: 'Agree and send' }).click()
+  await expect.poll(async () => (await turnRequests(page)).length).toBe(1)
+  const [turn] = await turnRequests(page)
+  expect(turn.model).toBe(geminiModel)
+  expect(turn.geminiConsent).toBe(true)
+  expect(turn.pdf).toMatch(/^data:application\/pdf;base64,/)
+  expect(turn.image).toBeUndefined()
 })

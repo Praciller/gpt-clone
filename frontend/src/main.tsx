@@ -2,6 +2,7 @@ import ReactDOM from 'react-dom/client'
 import App from './App'
 import { EmailAction } from './EmailAction'
 import './styles.css'
+import './chat-tools.css'
 
 const fragment = new URLSearchParams(window.location.hash.slice(1))
 const purpose = fragment.has('verify') ? 'verify' : 'reset'

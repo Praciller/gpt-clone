@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { api, ApiError, broadcastAuthChange, readEventStream } from './api'
-import { prepareImage, appendTextAttachment, LIVE_INPUT_BYTE_LIMIT } from './attachments'
+import { GoogleNotice, PluginDialog } from './ChatDialogs'
+import type { Plugin } from './plugins'
+import { type DraftAttachment, preparePdf, prepareImage, appendTextAttachment, LIVE_INPUT_BYTE_LIMIT } from './attachments'
 import { useConversationDrafts } from './useConversationDrafts'
 import { Icon } from './Icon'
 import { Composer } from './ChatComposer'
@@ -317,7 +319,10 @@ export default function App() {
   const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
   const [toast, setToast] = useState('')
   const [isListening, setIsListening] = useState(false)
-  const [files, setFiles] = useState<Record<string, { name: string; text: string; image?: string }>>({})
+  const [files, setFiles] = useState<Record<string, DraftAttachment>>({})
+  const [plugin, setPlugin] = useState<Plugin | 'Plugins' | null>(null)
+  const [pendingGoogle, setPendingGoogle] = useState<(() => void) | null>(null)
+  const acceptedGoogle = useRef(false)
   const draftKey = temporaryMode ? 'temporary' : activeConversationId ?? 'new'
   const attached = files[draftKey]
   const removeAttachment = useCallback((key: string) => {
@@ -383,6 +388,9 @@ export default function App() {
     setUsage(null)
     setProjects([])
     setFiles({})
+    setPlugin(null)
+    setPendingGoogle(null)
+    acceptedGoogle.current = false
     setConversations([])
     setMessages([])
     setTemporaryConversationId(null)
@@ -742,7 +750,7 @@ export default function App() {
     }
   }, [notify, setCurrentMessages, updateAssistant])
 
-  const sendTurn = useCallback(async (content: string, regenerate: boolean, image?: string) => {
+  const sendTurn = useCallback(async (content: string, regenerate: boolean, image?: string, pdf?: string) => {
     if (sendingRef.current) return
     if (!regenerate && !content.trim()) return
     setTurnError(null)
@@ -804,7 +812,7 @@ export default function App() {
           : message))
       } else {
         const now = new Date().toISOString()
-        const userMessage: Message = { id: newId(), role: 'user', content, hadImage: !!image, status: 'completed', createdAt: now }
+        const userMessage: Message = { id: newId(), role: 'user', content, hadImage: !!image, hadPdf: !!pdf, status: 'completed', createdAt: now }
         const assistantMessage: Message = { id: optimisticAssistantId, role: 'assistant', content: '', status: 'streaming', createdAt: now, model: selectedModel || session?.model }
         setCurrentMessages(conversationId, (current) => [...current, userMessage, assistantMessage])
       }
@@ -815,11 +823,13 @@ export default function App() {
       activeStreamRef.current = streamState
       setStreamingConversationId(conversationId)
       const clientTurnId = newId()
+      const model = selectedModel || session?.model
+      const geminiConsent = model && model === session?.geminiModel ? acceptedGoogle.current : undefined
       const result = await api.startTurn(
         conversationId,
         regenerate
-          ? { clientTurnId, regenerate: true, model: selectedModel || session?.model }
-          : { clientTurnId, content, image, model: selectedModel || session?.model },
+          ? { clientTurnId, regenerate: true, model, geminiConsent }
+          : { clientTurnId, content, image, pdf, model, geminiConsent },
         controller.signal,
       )
 
@@ -957,28 +967,39 @@ export default function App() {
         setIsSending(false)
       }
     }
-  }, [activateDraft, messages, newConversationProjectId, notify, refreshConversations, restoreDraft, selectedModel, session?.model, setCurrentMessages, stopTurn, updateAssistant])
+  }, [activateDraft, messages, newConversationProjectId, notify, refreshConversations, restoreDraft, selectedModel, session?.geminiModel, session?.model, setCurrentMessages, stopTurn, updateAssistant])
 
-  const onSubmitDraft = () => {
+  const confirmDestination = (action: () => void) => {
+    if (currentModel === session?.geminiModel && !acceptedGoogle.current) {
+      setPendingGoogle(() => action)
+    } else action()
+  }
+
+  const onSubmitDraft = () => confirmDestination(() => {
     if (sendingRef.current) {
       notify('Wait for the current response or stop it before sending another message.')
       return
     }
-    if (attached?.image && !session?.openRouter?.[currentModel]?.image) {
+    if (attached?.pdf && currentModel !== session?.geminiModel) {
+      notify('Choose Gemini or remove the PDF.')
+      return
+    }
+    if (attached?.image && currentModel !== session?.geminiModel && !session?.openRouter?.[currentModel]?.image) {
       notify('Choose a model that supports images or remove the image.')
       return
     }
-    const content = attached?.image
-      ? draft.trim() || 'Describe this image.'
-      : attached ? appendTextAttachment(draft, attached.name, attached.text).content : draft.trim()
+    let content = draft.trim()
+    if (attached?.pdf) content ||= 'Summarize this PDF.'
+    else if (attached?.image) content ||= 'Describe this image.'
+    else if (attached) content = appendTextAttachment(draft, attached.name, attached.text).content
     if (!content) return
     if (attached) removeAttachment(draftKey)
     setOpenPopover(null)
     setCurrentDraft('')
     setTurnError(null)
     if (composerInputRef.current) composerInputRef.current.style.height = '0px'
-    void sendTurn(content, false, attached?.image)
-  }
+    void sendTurn(content, false, attached?.image, attached?.pdf)
+  })
 
   const chooseSuggestion = (prompt: string) => {
     setMobileNavOpen(false)
@@ -991,7 +1012,7 @@ export default function App() {
       composerInputRef.current?.focus()
       return
     }
-    void sendTurn(prompt, false)
+    confirmDestination(() => void sendTurn(prompt, false))
   }
 
   const openConversation = (id: string) => {
@@ -1090,6 +1111,7 @@ export default function App() {
       recognition.onresult = (event) => {
         const transcript = event.results[0]?.[0]?.transcript
         if (transcript) {
+          setOpenPopover(current => current === 'voice' ? null : current)
           if (recordingTemporary) {
             if (temporaryModeRef.current && temporaryGenerationRef.current === recordingTemporaryGeneration) setTemporaryDraft((current) => `${current}${current.trim() ? ' ' : ''}${transcript}`)
           }
@@ -1125,7 +1147,14 @@ export default function App() {
     setOpenPopover(null)
   }
 
+  const openPlugin = (item: Plugin | 'Plugins') => {
+    setOpenPopover(null)
+    setMobileNavOpen(false)
+    setPlugin(item)
+  }
+
   const attachTextFile = () => {
+    setMobileNavOpen(false)
     setOpenPopover(null)
     textFileRef.current?.click()
   }
@@ -1135,18 +1164,15 @@ export default function App() {
     imageFileRef.current?.click()
   }
 
-  const onImage = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
-    event.target.value = ''
-    if (!file) return
+  const onBinaryFile = async (file: File, isPdf: boolean) => {
     const navigation = navigationSequenceRef.current
     const generation = temporaryGenerationRef.current
     try {
-      const image = await prepareImage(file)
+      const binary = isPdf ? { pdf: await preparePdf(file) } : { image: await prepareImage(file) }
       if (navigation !== navigationSequenceRef.current || generation !== temporaryGenerationRef.current) return
-      setFiles(current => ({ ...current, [draftKey]: { name: file.name, text: '', image } }))
+      setFiles(current => ({ ...current, [draftKey]: { name: file.name, text: '', ...binary } }))
       composerInputRef.current?.focus()
-      notify('Image attached for one reply only. Reattach it for a retry.')
+      notify('Attached for one reply. Reattach the file to retry.')
     } catch (error) {
       notify(asError(error))
     }
@@ -1160,6 +1186,8 @@ export default function App() {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
+    if (session?.geminiModel && (file.type === 'application/pdf' || /\.pdf$/i.test(file.name))) return onBinaryFile(file, true)
+    if (session?.geminiModel && file.type.startsWith('image/')) return onBinaryFile(file, false)
     if (file.size > 100_000) {
       notify('That file is larger than 100 KB. Choose a smaller text file.')
       return
@@ -1340,7 +1368,10 @@ export default function App() {
   const currentTitle = isTemporaryConversation ? 'Temporary chat' : conversations.find((item) => item.id === activeConversationId)?.title
   const availableModels = session?.models?.length ? session.models : session ? [session.model] : []
   const currentModel = selectedModel || session?.model || 'GPT'
-  const routerNotice = session?.openRouter?.[currentModel]
+  const needsGemini = session?.geminiModel && currentModel !== session.geminiModel && (attached?.pdf || (attached?.image && !session.openRouter?.[currentModel]?.image))
+  const routerNotice = currentModel === session?.geminiModel
+    ? 'Google may use prompts, files and recent context to improve its products. Use sample data only.'
+    : session?.openRouter?.[currentModel]
     ? 'OpenRouter and its provider receive your prompt, recent context, attachments and applicable instructions. Avoid sensitive data.'
     : null
   const alternateModel = turnError?.scope === 'model'
@@ -1365,8 +1396,9 @@ export default function App() {
 
   const attachmentChip = attached && (
     <div className="attachment-chip">
-      <Icon name="file" size={14} />
+      {attached.image ? <img width={38} height={38} alt="Image preview" src={attached.image} /> : <Icon name="file" size={17} />}
       <span>{attached.name}</span>
+      {needsGemini && <button className="use-gemini" onClick={() => chooseModel(session.geminiModel!)}>Use Gemini</button>}
       <button type="button" aria-label="Remove attached file" onClick={() => removeAttachment(draftKey)}>
         <Icon name="close" size={14} />
       </button>
@@ -1482,22 +1514,18 @@ export default function App() {
           <button className="sidebar-nav-button" type="button" aria-expanded={!searchOpen && !collapsedSections.projects} onClick={toggleProjects} data-testid="projects-nav">
             <Icon name="folder" size={17} /><span>Projects</span><span className="sidebar-nav-count">{projects.length || ''}</span>
           </button>
-          <div className="sidebar-nav-wrap" data-popover-root>
-            <button className="sidebar-nav-button" type="button" aria-haspopup="menu" aria-expanded={openPopover === 'tools'} onClick={() => setOpenPopover((value) => value === 'tools' ? null : 'tools')} data-testid="tools-nav">
-              <Icon name="grid" size={17} /><span>Tools</span><Icon className="nav-trailing" name="chevron" size={14} />
-            </button>
-            {openPopover === 'tools' && <div className="popover sidebar-action-menu" role="menu" aria-label="Tools">
-              <div className="sidebar-action-heading">Use a browser tool</div>
-              <button type="button" role="menuitem" onClick={() => { setMobileNavOpen(false); attachTextFile() }}><Icon name="paperclip" size={16} />Attach a text file</button>
-              <button type="button" role="menuitem" onClick={() => { setMobileNavOpen(false); setOpenPopover('voice') }}><Icon name="waveform" size={16} />Voice tools</button>
-              <button type="button" role="menuitem" onClick={() => { setOpenPopover('templates') }}><Icon name="briefcase" size={16} />Prompt templates</button>
-            </div>}
-          </div>
+          <button className="sidebar-nav-button" type="button" onClick={() => openPlugin('Plugins')} data-testid="plugins-nav">
+            <Icon name="plugin" size={18} /><span>Plugins</span>
+          </button>
           <div className="sidebar-nav-wrap" data-popover-root>
             <button className="sidebar-nav-button" type="button" aria-haspopup="menu" aria-expanded={openPopover === 'more'} onClick={() => setOpenPopover((value) => value === 'more' ? null : 'more')} data-testid="more-nav">
-              <Icon name="more" size={17} /><span>More</span><Icon className="nav-trailing" name="chevron" size={14} />
+              <Icon name="grid" size={17} /><span>More</span><Icon className="nav-trailing" name="chevron" size={14} />
             </button>
             {openPopover === 'more' && <div className="popover sidebar-action-menu" role="menu" aria-label="More GPT options">
+              {session?.geminiModel && <button type="button" role="menuitem" onClick={attachTextFile}><Icon name="paperclip" size={17} />Photos &amp; files</button>}
+              <button type="button" role="menuitem" onClick={() => openPlugin('GitHub')}><Icon name="github" size={17} />GitHub</button>
+              <button type="button" role="menuitem" onClick={() => openPlugin('Wikipedia')}><Icon name="globe" size={17} />Wikipedia</button>
+              <hr />
               <button type="button" role="menuitem" onClick={() => openSettings('archived')}><Icon name="archive" size={16} />Archived chats</button>
               <button type="button" role="menuitem" onClick={() => openSettings('shortcuts')}><Icon name="keyboard" size={16} />Keyboard shortcuts</button>
               <button type="button" role="menuitem" onClick={() => openSettings('help')}><Icon name="info" size={16} />Help</button>
@@ -1651,7 +1679,7 @@ export default function App() {
                 ) : messages.length ? messages.map((message, index) => (
                   <article className={`message message-${message.role}`} key={message.id} data-testid={`${message.role}-message`}>
                     {message.role === 'user' ? (
-                      <div className="user-message-content">{message.hadImage && <small className="image-receipt">Image sent · attachment not saved</small>}{message.content}</div>
+                      <div className="user-message-content">{(message.hadImage || message.hadPdf) && <small className="image-receipt">{message.hadPdf ? 'PDF' : 'Image'} sent · attachment not saved</small>}{message.content}</div>
                     ) : (
                       <div className="assistant-message-content">
                         {message.content ? (
@@ -1669,9 +1697,9 @@ export default function App() {
                     {message.role === 'assistant' && message.content && message.status !== 'streaming' && (
                       <MessageActions
                         message={message}
-                        canRegenerate={index === messages.length - 1 && !messages[index - 1]?.hadImage}
+                        canRegenerate={index === messages.length - 1 && !messages[index - 1]?.hadImage && !messages[index - 1]?.hadPdf}
                         onCopy={copyText}
-                        onRegenerate={() => void sendTurn('', true)}
+                        onRegenerate={() => confirmDestination(() => void sendTurn('', true))}
                       />
                     )}
                   </article>
@@ -1697,6 +1725,8 @@ export default function App() {
                 onAttach={attachTextFile}
                 onAttachImage={attachImage}
                 openRouter={session?.openRouter}
+                geminiModel={session.geminiModel}
+                onPlugins={() => openPlugin('Plugins')}
                 addOpen={openPopover === 'add'}
                 onToggleAdd={() => setOpenPopover((value) => value === 'add' ? null : 'add')}
                 inputRef={composerInputRef}
@@ -1742,6 +1772,8 @@ export default function App() {
                   onAttach={attachTextFile}
                 onAttachImage={attachImage}
                 openRouter={session?.openRouter}
+                geminiModel={session.geminiModel}
+                onPlugins={() => openPlugin('Plugins')}
                   addOpen={openPopover === 'add'}
                   onToggleAdd={() => setOpenPopover((value) => value === 'add' ? null : 'add')}
                   inputRef={composerInputRef}
@@ -1776,8 +1808,18 @@ export default function App() {
         )}
       </main>
 
-      {session?.openRouter?.[currentModel]?.image && <input ref={imageFileRef} className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Upload image" onChange={event => void onImage(event)} />}
-      <input ref={textFileRef} className="sr-only" type="file" accept=".txt,.md,.csv,.json,text/plain,text/markdown,text/csv,application/json" onChange={(event) => void onTextFile(event)} />
+      {pendingGoogle && <GoogleNotice close={() => setPendingGoogle(null)} accept={() => {
+        acceptedGoogle.current = true
+        setPendingGoogle(null)
+        pendingGoogle()
+      }} />}
+      {plugin && <PluginDialog initial={plugin} replacing={!!attached} close={() => setPlugin(null)} attach={source => {
+        setFiles(current => ({ ...current, [draftKey]: source }))
+        setPlugin(null)
+        composerInputRef.current?.focus()
+      }} />}
+      {!session?.geminiModel && session?.openRouter?.[currentModel]?.image && <input ref={imageFileRef} className="sr-only" type="file" accept="image/jpeg,image/png,image/webp" aria-label="Upload image" onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void onBinaryFile(file, false) }} />}
+      <input ref={textFileRef} className="sr-only" type="file" accept={session?.geminiModel ? ".txt,.md,.csv,.json,.pdf,image/jpeg,image/png,image/webp" : ".txt,.md,.csv,.json,text/plain,text/markdown,text/csv,application/json"} onChange={(event) => void onTextFile(event)} />
 
       {dialog && (
         <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => {

@@ -149,6 +149,7 @@ def register_routes(app: FastAPI, config: Settings) -> None:
     async def get_session(
         session_id: str = Depends(current_session_id),
     ) -> dict[str, Any]:
+        gemini = next((t.id for t in config.targets if t.provider == "google_ai_studio"), None)
         router_models = {
             target.id: {"image": target.accepts_images}
             for target in config.targets if target.provider == "openrouter"
@@ -157,6 +158,7 @@ def register_routes(app: FastAPI, config: Settings) -> None:
             "mode": config.chat_mode,
             "model": config.primary_model,
             "models": config.model_ids,
+            **({"geminiModel": gemini} if gemini else {}),
             **({"openRouter": router_models} if router_models else {}),
         }
 
@@ -260,7 +262,7 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                 raise HTTPException(status_code=404, detail="Conversation not found.")
             messages = await connection.fetch(
                 """
-                SELECT id, role, content, status, created_at, model, had_image
+                SELECT id, role, content, status, created_at, model, had_image, had_pdf
                 FROM messages
                 WHERE conversation_id = $1
                 ORDER BY sequence
@@ -278,6 +280,7 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                     "createdAt": _utc_iso(row["created_at"]),
                     "model": row["model"],
                     **({"hadImage": True} if row["had_image"] else {}),
+                    **({"hadPdf": True} if row["had_pdf"] else {}),
                 }
                 for row in messages
             ],
@@ -372,6 +375,11 @@ def register_routes(app: FastAPI, config: Settings) -> None:
         if requested_model not in config.model_ids:
             raise HTTPException(status_code=422, detail="That model is not available.")
         requested_target = config.target_for(requested_model)
+        uses_gemini = requested_target and requested_target.provider == "google_ai_studio"
+        if body.pdf and not uses_gemini:
+            raise HTTPException(status_code=422, detail="Choose Gemini to send a PDF.")
+        if uses_gemini and not body.gemini_consent:
+            raise HTTPException(status_code=403, detail="Review the Google data notice before sending.")
         if body.image and not (requested_target and requested_target.accepts_images):
             raise HTTPException(status_code=422, detail="Choose an image-capable model or remove the image.")
         ip_key = _client_ip_key(request, config)
@@ -505,7 +513,7 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                                         regenerate_target = await connection.fetchrow(
                                             """
                                             SELECT m.id AS message_id, m.turn_id, m.status, m.content,
-                                                   t.user_message_id, um.content AS current_user_content, um.had_image
+                                                   t.user_message_id, um.content AS current_user_content, um.had_image, um.had_pdf
                                             FROM messages m
                                             JOIN chat_turns t ON t.id = m.turn_id
                                             JOIN messages um ON um.id = t.user_message_id
@@ -529,9 +537,9 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                                                 status_code=409,
                                                 detail="Only the latest assistant response can be regenerated.",
                                             )
-                                        if regenerate_target["had_image"]:
+                                        if regenerate_target["had_image"] or regenerate_target["had_pdf"]:
                                             raise HTTPException(
-                                                status_code=409, detail="Reattach the image in a new message."
+                                                status_code=409, detail="Reattach the file in a new message."
                                             )
                                         assistant_message_id = regenerate_target["message_id"]
                                         user_message_id = regenerate_target["user_message_id"]
@@ -578,7 +586,7 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                                     if requested_target is not None:
                                         estimate = _local_token_estimate(
                                             active_history, config, requested_target
-                                        ) + (1024 if body.image else 0)
+                                        ) + (8192 if body.pdf else 1024 if body.image else 0)
                                         if not await _try_acquire_slot(request.app, requested_target):
                                             failure = ApiError(
                                                 503,
@@ -668,14 +676,15 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                                             await connection.execute(
                                                 """
                                                 INSERT INTO messages
-                                                    (id, conversation_id, turn_id, role, content, status, had_image)
-                                                VALUES ($1, $2, $3, 'user', $4, 'completed', $5)
+                                                    (id, conversation_id, turn_id, role, content, status, had_image, had_pdf)
+                                                VALUES ($1, $2, $3, 'user', $4, 'completed', $5, $6)
                                                 """,
                                                 user_message_id,
                                                 conversation_id,
                                                 new_turn_id,
                                                 content,
                                                 body.image is not None,
+                                                body.pdf is not None,
                                             )
                                             await connection.execute(
                                                 """
@@ -734,6 +743,7 @@ def register_routes(app: FastAPI, config: Settings) -> None:
             target=serving_target,
             history=active_history,
             image=body.image,
+            pdf=body.pdf,
             provider=request.app.state.provider,
             # Provider output is capped by max_output_tokens, bounding this stream buffer.
             queue=asyncio.Queue(),

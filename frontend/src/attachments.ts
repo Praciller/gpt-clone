@@ -33,3 +33,26 @@ export async function prepareImage(file: File) {
     bitmap.close()
   }
 }
+
+export type DraftAttachment = {
+  name: string
+  text: string
+  image?: string
+  pdf?: string
+}
+
+export async function preparePdf(file: File): Promise<string> {
+  if (file.size > 4_000_000) throw new Error('Choose a PDF smaller than 4 MB.')
+  const bytes = await file.arrayBuffer()
+  const content = new TextDecoder('latin1').decode(bytes)
+  if (!content.startsWith('%PDF-') || !content.slice(-1024).includes('%%EOF')) {
+    throw new Error('This file does not appear to be a complete PDF.')
+  }
+  if (content.includes('/Encrypt')) throw new Error('Please upload an unencrypted PDF.')
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(new Error('Could not read this PDF.'))
+    reader.readAsDataURL(new Blob([bytes], { type: 'application/pdf' }))
+  })
+}

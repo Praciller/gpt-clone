@@ -156,7 +156,7 @@ export const api = {
     }),
   startTurn: async (
     id: string,
-    payload: { clientTurnId: string; content: string; model?: string; image?: string } | { clientTurnId: string; regenerate: true; model?: string },
+    payload: { clientTurnId: string; content: string; model?: string; image?: string; pdf?: string; geminiConsent?: boolean } | { clientTurnId: string; regenerate: true; model?: string; geminiConsent?: boolean },
     signal: AbortSignal,
   ) => {
     const response = await fetchApi(`/api/conversations/${encodeURIComponent(id)}/turns`, {

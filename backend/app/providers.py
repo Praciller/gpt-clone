@@ -8,6 +8,8 @@ from openai import APIError, AsyncOpenAI, RateLimitError
 
 from app.config import ModelTarget, Settings
 from app.demo import DemoProvider
+from app.errors import ProviderError
+from app.gemini import stream_gemini
 
 SYSTEM_INSTRUCTIONS = (
     "You are GPT, a helpful assistant. Answer clearly and directly in the user's language. "
@@ -15,23 +17,15 @@ SYSTEM_INSTRUCTIONS = (
 )
 
 
-class ProviderError(Exception):
-    def __init__(self, model: str, retry_after_seconds: int = 30, *, limited: bool = False):
-        self.limited = limited
-        super().__init__("The selected model is temporarily unavailable.")
-        self.model = model
-        self.retry_after_seconds = retry_after_seconds
-
-
 class LiveProvider:
     def __init__(self, settings: Settings):
         self.settings = settings
         self._openai_clients: dict[str, AsyncOpenAI] = {}
-        self._local_clients: dict[str, httpx.AsyncClient] = {}
+        self._http_clients: dict[str, httpx.AsyncClient] = {}
 
         for target in settings.targets:
-            if target.provider == "local":
-                self._local_clients[target.id] = httpx.AsyncClient(
+            if target.provider in {"local", "google_ai_studio"}:
+                self._http_clients[target.id] = httpx.AsyncClient(
                     timeout=httpx.Timeout(target.timeout_seconds, connect=10),
                     trust_env=False,
                 )
@@ -46,7 +40,7 @@ class LiveProvider:
     async def close(self) -> None:
         for client in self._openai_clients.values():
             await client.close()
-        for client in self._local_clients.values():
+        for client in self._http_clients.values():
             await client.aclose()
 
     async def stream(
@@ -54,9 +48,16 @@ class LiveProvider:
         target: ModelTarget,
         history: list[tuple[str, str]],
         max_output_tokens: int,
-        *, image: str | None = None,
+        *, image: str | None = None, pdf: str | None = None,
     ) -> AsyncIterator[str]:
-        if image and not target.accepts_images:
+        if target.provider == "google_ai_studio":
+            async for text in stream_gemini(
+                self._http_clients[target.id], target, SYSTEM_INSTRUCTIONS,
+                history, max_output_tokens, image, pdf,
+            ):
+                yield text
+            return
+        if pdf or (image and not target.accepts_images):
             raise ProviderError(target.id)
         if target.provider == "local":
             async for delta in self._stream_local(target, history, max_output_tokens):
@@ -166,7 +167,7 @@ class LiveProvider:
         if target.disable_thinking:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
 
-        client = self._local_clients[target.id]
+        client = self._http_clients[target.id]
         url = f"{target.base_url.rstrip('/')}/chat/completions"
         try:
             async with client.stream("POST", url, json=payload) as response:

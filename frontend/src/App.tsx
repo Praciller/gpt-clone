@@ -331,7 +331,7 @@ export default function App() {
   }, [setStoredDraft])
   const messageScrollRef = useRef<HTMLDivElement>(null)
   const followMessagesRef = useRef(true)
-  const searchSequenceRef = useRef(0)
+  const [historyRevision, setHistoryRevision] = useState(0)
   const recognitionRef = useRef<{ stop: () => void } | null>(null)
   const resolvedTheme = themeChoice === 'system' ? (systemDark ? 'dark' : 'light') : themeChoice
   const visibleConversationId = temporaryMode ? temporaryConversationId : activeConversationId
@@ -621,18 +621,21 @@ export default function App() {
   useEffect(() => {
     if (!searchOpen) return
     const query = searchQuery.trim()
-    const sequence = ++searchSequenceRef.current
+    let active = true
     const timer = window.setTimeout(() => {
       api.getConversations(query)
         .then((result) => {
-          if (searchSequenceRef.current === sequence) setConversations(sortedConversations(result.conversations))
+          if (active) setConversations(sortedConversations(result.conversations))
         })
         .catch((error: unknown) => {
-          if (searchSequenceRef.current === sequence) notify(asError(error))
+          if (active) notify(asError(error))
         })
     }, query ? 240 : 0)
-    return () => window.clearTimeout(timer)
-  }, [notify, searchOpen, searchQuery, session])
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [historyRevision, notify, searchOpen, searchQuery, session])
 
   useEffect(() => {
     if (!openPopover && !dialog && !mobileNavOpen) return
@@ -961,6 +964,7 @@ export default function App() {
     if (!title) return
     try {
       const updated = await api.updateConversation(dialog.conversation.id, { title })
+      setHistoryRevision((revision) => revision + 1)
       setConversations((current) => sortedConversations(current.map((item) => item.id === updated.id ? updated : item)))
       setDialog(null)
       setOpenPopover(null)
@@ -975,6 +979,7 @@ export default function App() {
     const id = dialog.conversation.id
     try {
       await api.deleteConversation(id)
+      setHistoryRevision((revision) => revision + 1)
       setConversations((current) => current.filter((item) => item.id !== id))
       setDialog(null)
       setOpenPopover(null)
@@ -1229,6 +1234,7 @@ export default function App() {
   const updateConversation = async (conversation: ConversationSummary, patch: Partial<Pick<ConversationSummary, 'pinned' | 'archived' | 'projectId'>>) => {
     try {
       const updated = await api.updateConversation(conversation.id, patch)
+      setHistoryRevision((revision) => revision + 1)
       setConversations((current) => sortedConversations(current.map((item) => item.id === updated.id ? updated : item)))
       setOpenPopover(null)
       if (patch.archived && activeIdRef.current === conversation.id) navigate(null)

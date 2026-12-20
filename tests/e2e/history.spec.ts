@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Route } from '@playwright/test'
 import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { bootstrapWorkspace } from './workspace'
@@ -49,7 +49,13 @@ test('mobile chat supports Markdown copy, replay, reload, history search, rename
 
     await page.getByRole('button', { name: 'Open conversations' }).click()
     await page.getByTestId('search-toggle').click()
+    // Hold a real search snapshot until the chat has been renamed and deleted.
+    const pendingSearch = Promise.withResolvers<Route>()
+    await page.route('**/api/conversations?q=starting+small', (route) => pendingSearch.resolve(route), { times: 1 })
     await page.getByTestId('search-input').fill('starting small')
+    const search = await pendingSearch.promise
+    const snapshot = await search.fetch()
+    expect((await snapshot.json()).conversations.map((item: { id: string }) => item.id)).toContain(conversationId)
     const row = page.getByTestId('conversation-item').first()
     await expect(row).toBeVisible()
 
@@ -64,6 +70,11 @@ test('mobile chat supports Markdown copy, replay, reload, history search, rename
     await page.getByRole('button', { name: 'Delete conversation' }).click()
     await expect(page.getByTestId('conversation-item')).toHaveCount(0)
     await expect(page).toHaveURL(/\/$/)
+    const delivered = page.waitForResponse(search.request().url())
+    await search.fulfill({ response: snapshot })
+    await (await delivered).finished()
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await expect(page.getByTestId('conversation-item')).toHaveCount(0)
   } finally {
     if (conversationId) {
       await page.evaluate(async ({ id, headers }) => {

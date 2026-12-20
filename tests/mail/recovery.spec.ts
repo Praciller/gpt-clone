@@ -41,6 +41,11 @@ test('verify through SMTP, reset on mobile, revoke old sessions and retain the w
     await target.getByTestId('auth-submit').click()
   }
   try {
+    // Compose replaces the API for Mailpit. Wait for Nginx to resolve the new container.
+    await expect.poll(async () => {
+      const response = await request.get('/api/auth')
+      return response.status()
+    }, { timeout: 20000, message: 'Mail sandbox API reachable through the web proxy' }).toBe(200)
     await page.goto('/')
     expect((await (await page.request.get('/api/auth')).json()).emailLinks).toBe(true)
     await page.getByTestId('sign-in-topbar').click()

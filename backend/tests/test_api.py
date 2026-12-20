@@ -157,6 +157,17 @@ def test_session_cookie_conversation_crud_search_and_owner_isolation(settings: S
         assert owner.get(f"/api/conversations/{conversation_id}").status_code == 404
 
 
+def test_history_search_treats_punctuation_as_literal_text(client: TestClient):
+    client.get("/api/session")
+    target = client.post("/api/conversations", json={}).json()["id"]
+    client.post("/api/conversations", json={})
+    title = r"Rate_100%\Notes"
+    assert client.patch(f"/api/conversations/{target}", json={"title": title}).status_code == 200
+    for query in ("%", "_", "\\", title.lower()):
+        hits = client.get("/api/conversations", params={"q": query}).json()["conversations"]
+        assert [hit["id"] for hit in hits] == [target]
+
+
 def test_conversation_cap_serializes_parallel_creates(client: TestClient, settings: Settings):
     client.get("/api/session")
     token = client.cookies.get(settings.cookie_name)

@@ -90,14 +90,6 @@ function sortedConversations(items: ConversationSummary[]) {
   return [...items].sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
 }
 
-function removeAttachedFileSection(value: string, fileName: string) {
-  const markerIndex = value.lastIndexOf(`[Attached file: ${fileName}]`)
-  if (markerIndex < 0) return value
-  let start = markerIndex
-  while (start > 0 && value[start - 1] === '\n') start -= 1
-  return value.slice(0, start).trimEnd()
-}
-
 function LogoMark() {
   return (
     <span className="logo-mark" aria-hidden="true">
@@ -107,6 +99,13 @@ function LogoMark() {
       </svg>
     </span>
   )
+}
+
+function revealHistoryMenu(menu: HTMLDivElement | null) {
+  const list = menu?.closest('.conversation-list')
+  if (!menu || !list) return
+  menu.style.maxHeight = Math.min(460, list.clientHeight - 12) + 'px'
+  menu.scrollIntoView({ block: 'nearest' })
 }
 
 function SideConversation({
@@ -152,7 +151,7 @@ function SideConversation({
           <Icon name="more" size={17} />
         </button>
         {menuOpen && (
-          <div className="popover history-menu" role="menu">
+          <div className="popover history-menu" role="menu" ref={revealHistoryMenu}>
             <button type="button" role="menuitem" onClick={onRename} data-testid="rename-conversation">
               <Icon name="edit" size={16} /> Rename
             </button>
@@ -291,10 +290,10 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('account')
   const [projectDialog, setProjectDialog] = useState<ProjectDialogState>(null)
+  const projectsRef = useRef<HTMLElement>(null)
   const [collapsedSections, setCollapsedSections] = useState({ pinned: true, projects: true, recents: false })
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({})
   const [newConversationProjectId, setNewConversationProjectId] = useState<string | null>(null)
-  const [voicePanelOpen, setVoicePanelOpen] = useState(false)
   const activeIdRef = useRef<string | null>(null)
   const navigationSequenceRef = useRef(0)
   const conversationLoadSequenceRef = useRef(0)
@@ -304,6 +303,7 @@ export default function App() {
   const [isSending, setIsSending] = useState(false)
   const [streamingConversationId, setStreamingConversationId] = useState<string | null>(null)
   const sendingRef = useRef(false)
+  const pendingTurnRef = useRef<{ cancelled: boolean } | null>(null)
   const activeStreamRef = useRef<ActiveStream | null>(null)
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
@@ -320,7 +320,17 @@ export default function App() {
   const [systemDark, setSystemDark] = useState(() => window.matchMedia('(prefers-color-scheme: dark)').matches)
   const [toast, setToast] = useState('')
   const [isListening, setIsListening] = useState(false)
-  const [attachedFileName, setAttachedFileName] = useState('')
+  const [files, setFiles] = useState<Record<string, { name: string; text: string }>>({})
+  const draftKey = temporaryMode ? 'temporary' : activeConversationId ?? 'new'
+  const attached = files[draftKey]
+  const removeAttachment = useCallback((key: string) => {
+    setFiles((current) => {
+      if (!current[key]) return current
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+  }, [])
   const textFileRef = useRef<HTMLInputElement>(null)
   const composerInputRef = useRef<HTMLTextAreaElement>(null)
   const { draft: storedDraft, setCurrentDraft: setStoredDraft, setDraftForConversation, activateDraft, getDraftForConversation, restoreDraft, clearConversationDraft } = useConversationDrafts(activeIdRef, composerInputRef)
@@ -374,6 +384,7 @@ export default function App() {
     setProfile(null)
     setUsage(null)
     setProjects([])
+    setFiles({})
     setConversations([])
     setMessages([])
     setTemporaryConversationId(null)
@@ -431,8 +442,8 @@ export default function App() {
     temporaryModeRef.current = false
     setMessages([])
     setTurnError(null)
-    setAttachedFileName('')
-  }, [])
+    removeAttachment('temporary')
+  }, [removeAttachment])
 
   const navigate = useCallback((id: string | null, replace = false) => {
     if (temporaryModeRef.current) clearTemporary()
@@ -450,8 +461,6 @@ export default function App() {
     setOpenPopover(null)
     setSearchOpen(false)
     setSearchQuery('')
-    setVoicePanelOpen(false)
-    setAttachedFileName('')
     setTurnError(null)
     if (!id) {
       setMessages([])
@@ -638,12 +647,17 @@ export default function App() {
   }, [historyRevision, notify, searchOpen, searchQuery, session])
 
   useEffect(() => {
-    if (!openPopover && !dialog && !mobileNavOpen) return
+    if (!openPopover && !dialog && !projectDialog && !mobileNavOpen && !searchOpen) return
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setOpenPopover(null)
-        setDialog(null)
-        setMobileNavOpen(false)
+        if (projectDialog) setProjectDialog(null)
+        else if (dialog) setDialog(null)
+        else if (openPopover) setOpenPopover(null)
+        else if (searchOpen) {
+          setSearchOpen(false)
+          setSearchQuery('')
+          void refreshConversations().catch((error: unknown) => notify(asError(error)))
+        } else setMobileNavOpen(false)
       }
     }
     const closeOnOutside = (event: PointerEvent) => {
@@ -656,7 +670,7 @@ export default function App() {
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('pointerdown', closeOnOutside)
     }
-  }, [dialog, mobileNavOpen, openPopover])
+  }, [dialog, mobileNavOpen, notify, openPopover, projectDialog, refreshConversations, searchOpen])
 
   useEffect(() => {
     const onGlobalKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -702,10 +716,40 @@ export default function App() {
     setCurrentMessages(conversationId, (current) => current.map((message) => message.id === messageId ? update(message) : message))
   }, [setCurrentMessages])
 
+  const stopTurn = useCallback(async () => {
+    if (pendingTurnRef.current) {
+      pendingTurnRef.current.cancelled = true
+      notify('Stopping response…')
+      return
+    }
+    const stream = activeStreamRef.current
+    if (!stream || stream.terminal) return
+    try {
+      await api.stopConversation(stream.conversationId)
+      if (activeStreamRef.current !== stream || stream.terminal) return
+      stream.terminal = true
+      stream.controller.abort()
+      updateAssistant(stream.conversationId, stream.assistantId, (message) => ({ ...message, status: 'stopped' }))
+      try {
+        const conversation = await api.getConversation(stream.conversationId)
+        const savedAssistant = conversation.messages.find((message) => message.id === stream.assistantId)
+        if (savedAssistant && savedAssistant.status !== 'streaming') {
+          setCurrentMessages(stream.conversationId, (current) => current.map((message) => message.id === savedAssistant.id ? savedAssistant : message))
+        }
+      } catch {
+        // Keep the stop state accepted by the API if refresh is unavailable.
+      }
+    } catch (error) {
+      notify(asError(error))
+    }
+  }, [notify, setCurrentMessages, updateAssistant])
+
   const sendTurn = useCallback(async (content: string, regenerate: boolean) => {
     if (sendingRef.current) return
     if (!regenerate && !content.trim()) return
     setTurnError(null)
+    const pending = { cancelled: false }
+    pendingTurnRef.current = pending
     sendingRef.current = true
     setIsSending(true)
     const isTemporaryTurn = temporaryModeRef.current
@@ -722,6 +766,12 @@ export default function App() {
     try {
       if (!conversationId) {
         const created = await api.createConversation(isTemporaryTurn ? { temporary: true } : startingProjectId ? { projectId: startingProjectId } : {})
+        if (pending.cancelled) {
+          if (!isTemporaryTurn) restoreDraft(startingConversationId, content)
+          else if (temporaryGenerationRef.current === turnTemporaryGeneration) setTemporaryDraft((current) => current || content)
+          await api.deleteConversation(created.id).catch(() => notify('Stopped, but the empty chat could not be removed.'))
+          return
+        }
         conversationId = created.id
         if (isTemporaryTurn) {
           if (!temporaryModeRef.current || temporaryGenerationRef.current !== turnTemporaryGeneration) {
@@ -733,7 +783,7 @@ export default function App() {
           setMessages([])
           setIsLoadingConversation(false)
         } else {
-          if (startingProjectId && newConversationProjectId === startingProjectId) setNewConversationProjectId(null)
+          if (startingProjectId) setNewConversationProjectId((id) => id === startingProjectId ? null : id)
           setConversations((current) => sortedConversations([created, ...current.filter((item) => item.id !== created.id)]))
           const mayFocusCreated = activeIdRef.current === startingConversationId
             && navigationSequenceRef.current === startingNavigationSequence
@@ -775,7 +825,10 @@ export default function App() {
         controller.signal,
       )
 
+      if (pendingTurnRef.current === pending) pendingTurnRef.current = null
       if (result instanceof Response) {
+        // The server owns a stoppable turn only once it has accepted the request.
+        if (pending.cancelled && activeStreamRef.current === streamState) void stopTurn()
         let terminal = false
         await readEventStream(result, (event: TurnEvent) => {
           if (controller.signal.aborted || streamState?.terminal) return
@@ -785,7 +838,6 @@ export default function App() {
             setCurrentMessages(conversationId!, (current) => current.map((message) => message.id === previousAssistantId
               ? { ...message, id: event.messageId, model: event.model || selectedModel || session?.model }
               : message))
-            if (activeIdRef.current === conversationId || temporaryConversationRef.current === conversationId) setAttachedFileName('')
             optimisticAssistantId = event.messageId
           } else if (event.type === 'delta') {
             if (streamState) streamState.content += event.text
@@ -837,7 +889,6 @@ export default function App() {
         if (streamState) streamState.terminal = true
         const previousAssistantId = optimisticAssistantId
         optimisticAssistantId = result.messageId
-        setAttachedFileName('')
         setCurrentMessages(conversationId, (current) => {
           const hasAssistant = current.some((message) => message.id === previousAssistantId)
           if (hasAssistant) return current.map((message) => message.id === previousAssistantId
@@ -886,6 +937,7 @@ export default function App() {
         notify(detail)
       }
     } finally {
+      if (pendingTurnRef.current === pending) pendingTurnRef.current = null
       if (conversationId && (activeIdRef.current === conversationId || temporaryConversationRef.current === conversationId)) {
         const loadSequence = ++conversationLoadSequenceRef.current
         try {
@@ -903,48 +955,38 @@ export default function App() {
       if (activeStreamRef.current === streamState) {
         activeStreamRef.current = null
         setStreamingConversationId(null)
+        sendingRef.current = false
+        setIsSending(false)
       }
-      sendingRef.current = false
-      setIsSending(false)
     }
-  }, [activateDraft, messages, newConversationProjectId, notify, refreshConversations, restoreDraft, selectedModel, session?.model, setCurrentMessages, updateAssistant])
+  }, [activateDraft, messages, newConversationProjectId, notify, refreshConversations, restoreDraft, selectedModel, session?.model, setCurrentMessages, stopTurn, updateAssistant])
 
   const onSubmitDraft = () => {
-    const content = draft.trim()
-    if (!content || sendingRef.current) return
+    if (sendingRef.current) {
+      notify('Wait for the current response or stop it before sending another message.')
+      return
+    }
+    const content = attached ? appendTextAttachment(draft, attached.name, attached.text).content : draft.trim()
+    if (!content) return
+    if (attached) removeAttachment(draftKey)
+    setOpenPopover(null)
     setCurrentDraft('')
     setTurnError(null)
     if (composerInputRef.current) composerInputRef.current.style.height = '0px'
     void sendTurn(content, false)
   }
 
-  const stopTurn = useCallback(async () => {
-    const stream = activeStreamRef.current
-    if (!stream || stream.terminal) return
-    try {
-      await api.stopConversation(stream.conversationId)
-      if (activeStreamRef.current !== stream || stream.terminal) return
-      stream.terminal = true
-      stream.controller.abort()
-      updateAssistant(stream.conversationId, stream.assistantId, (message) => ({ ...message, status: 'stopped' }))
-      try {
-        const conversation = await api.getConversation(stream.conversationId)
-        const savedAssistant = conversation.messages.find((message) => message.id === stream.assistantId)
-        if (savedAssistant && savedAssistant.status !== 'streaming') {
-          setCurrentMessages(stream.conversationId, (current) => current.map((message) => message.id === savedAssistant.id ? savedAssistant : message))
-        }
-      } catch {
-        // Keep the stop state accepted by the API if refresh is unavailable.
-      }
-    } catch (error) {
-      notify(asError(error))
-    }
-  }, [notify, setCurrentMessages, updateAssistant])
-
   const chooseSuggestion = (prompt: string) => {
-    if (sendingRef.current) return
-    setCurrentDraft('')
-    setAttachedFileName('')
+    setMobileNavOpen(false)
+    if (sendingRef.current) {
+      notify('Wait for the current response or stop it before sending another message.')
+      return
+    }
+    if (draft.trim() || attached) {
+      setCurrentDraft((current) => current ? current + '\n' + prompt : prompt)
+      composerInputRef.current?.focus()
+      return
+    }
     void sendTurn(prompt, false)
   }
 
@@ -985,6 +1027,7 @@ export default function App() {
       setOpenPopover(null)
       if (activeIdRef.current === id) navigate(null)
       clearConversationDraft(id)
+      removeAttachment(id)
       notify('Conversation deleted.')
     } catch (error) {
       notify(asError(error))
@@ -1075,7 +1118,7 @@ export default function App() {
     utterance.rate = Number.isFinite(preferredVoiceRate) ? Math.min(2, Math.max(0.5, preferredVoiceRate)) : 1
     window.speechSynthesis.cancel()
     window.speechSynthesis.speak(utterance)
-    setVoicePanelOpen(false)
+    setOpenPopover(null)
   }
 
   const attachTextFile = () => {
@@ -1084,6 +1127,7 @@ export default function App() {
   }
 
   const onTextFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const navigation = navigationSequenceRef.current
     const fileIsTemporary = temporaryModeRef.current
     const fileTemporaryGeneration = temporaryGenerationRef.current
     const targetConversationId = fileIsTemporary ? temporaryConversationRef.current : activeIdRef.current
@@ -1101,6 +1145,11 @@ export default function App() {
     }
     try {
       const text = await file.text()
+      if (navigationSequenceRef.current !== navigation) return
+      if (text.includes('\0')) {
+        notify('Choose a plain text file without binary data.')
+        return
+      }
       if (fileIsTemporary && (!temporaryModeRef.current || temporaryGenerationRef.current !== fileTemporaryGeneration)) return
       const currentDraft = fileIsTemporary ? temporaryDraft : getDraftForConversation(targetConversationId)
       const attachment = appendTextAttachment(currentDraft, file.name, text)
@@ -1112,13 +1161,9 @@ export default function App() {
         notify(`${file.name} has more than 3,500 characters. Choose a shorter excerpt to stay within the message limit.`)
         return
       }
-      if (fileIsTemporary) setTemporaryDraft(attachment.content)
-      else setDraftForConversation(targetConversationId, attachment.content)
-      if (fileIsTemporary || activeIdRef.current === targetConversationId) {
-        setAttachedFileName(file.name)
-        composerInputRef.current?.focus()
-      }
-      notify(`${file.name} added to your message.`)
+      setFiles((current) => ({ ...current, [draftKey]: { name: file.name, text } }))
+      composerInputRef.current?.focus()
+      notify(attached ? 'Attachment replaced.' : 'File attached. Its text will be sent with your message.')
     } catch {
       notify('That file could not be read. Try a different text file.')
     }
@@ -1176,14 +1221,12 @@ export default function App() {
     void api.getUsage().then(setUsage).catch(() => {})
     setSettingsSection(section)
     setOpenPopover(null)
-    setVoicePanelOpen(false)
     setMobileNavOpen(false)
     setShowSettings(true)
   }
 
   const toggleTemporaryMode = () => {
     setOpenPopover(null)
-    setVoicePanelOpen(false)
     if (temporaryModeRef.current) {
       clearTemporary()
       navigate(null)
@@ -1199,6 +1242,17 @@ export default function App() {
     notify('Temporary chats stay out of your history and expire after 24 hours.')
   }
 
+  const toggleProjects = () => {
+    if (searchOpen) {
+      setSearchOpen(false)
+      setSearchQuery('')
+      void refreshConversations().catch((error: unknown) => notify(asError(error)))
+    }
+    const expand = searchOpen || collapsedSections.projects
+    setCollapsedSections((current) => ({ ...current, projects: !expand }))
+    if (expand) requestAnimationFrame(() => projectsRef.current?.scrollIntoView({ block: 'nearest' }))
+  }
+
   const submitProject = async (event: FormEvent) => {
     event.preventDefault()
     if (!projectDialog) return
@@ -1209,6 +1263,7 @@ export default function App() {
       else if (projectDialog.kind === 'rename') await api.updateProject(projectDialog.project.id, name)
       else return
       await refreshProjects()
+      setCollapsedSections((current) => ({ ...current, projects: false }))
       setProjectDialog(null)
       setDialogValue('')
       setOpenPopover(null)
@@ -1222,6 +1277,7 @@ export default function App() {
     if (!projectDialog || projectDialog.kind !== 'delete') return
     try {
       await api.deleteProject(projectDialog.project.id)
+      setNewConversationProjectId((id) => id === projectDialog.project.id ? null : id)
       await Promise.all([refreshProjects(), refreshConversations()])
       setProjectDialog(null)
       setOpenPopover(null)
@@ -1237,7 +1293,19 @@ export default function App() {
       setHistoryRevision((revision) => revision + 1)
       setConversations((current) => sortedConversations(current.map((item) => item.id === updated.id ? updated : item)))
       setOpenPopover(null)
-      if (patch.archived && activeIdRef.current === conversation.id) navigate(null)
+      if (patch.archived) {
+        if (activeIdRef.current === conversation.id) navigate(null)
+        notify('Chat archived. Find it in More → Archived chats.')
+      } else if (updated.pinned) {
+        setCollapsedSections((current) => ({ ...current, pinned: false }))
+        notify('Chat pinned.')
+      } else if (updated.projectId) {
+        const projectId = updated.projectId
+        setCollapsedSections((current) => ({ ...current, projects: false }))
+        setCollapsedProjects((current) => ({ ...current, [projectId]: false }))
+      } else {
+        setCollapsedSections((current) => ({ ...current, recents: false }))
+      }
     } catch (error) {
       notify(asError(error))
     }
@@ -1265,6 +1333,16 @@ export default function App() {
     setOpenPopover(null)
     notify(`${shortModelLabel(model)} will be used for your next message.`)
   }
+
+  const attachmentChip = attached && (
+    <div className="attachment-chip">
+      <Icon name="file" size={14} />
+      <span>{attached.name}</span>
+      <button type="button" aria-label="Remove attached file" onClick={() => removeAttachment(draftKey)}>
+        <Icon name="close" size={14} />
+      </button>
+    </div>
+  )
 
   if (authLoading) {
     return <div className={`connection-state theme-${resolvedTheme}`} aria-label="Connecting to GPT">
@@ -1340,8 +1418,8 @@ export default function App() {
       {mobileNavOpen && <button className="mobile-scrim" type="button" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />}
       <aside className={`sidebar ${sidebarOpen ? 'sidebar-open' : 'sidebar-closed'} ${mobileNavOpen ? 'mobile-open' : ''}`} aria-label="Conversation sidebar">
         <div className="sidebar-top">
-          <button className="brand-button" type="button" onClick={() => navigate(null)} aria-label="GPT home">
-            <span>GPT</span><Icon className="brand-chevron" name="chevron" size={14} />
+          <button className="brand-button" type="button" onClick={() => { setNewConversationProjectId(null); navigate(null) }} aria-label="GPT home">
+            <span>GPT</span>
           </button>
           <div className="sidebar-top-actions">
             <button className="icon-button sidebar-icon" type="button" aria-label="Search conversations" title="Search conversations · Ctrl K" onClick={() => {
@@ -1372,7 +1450,7 @@ export default function App() {
               </button>)}
             </div>}
           </div>
-          <button className="sidebar-nav-button" type="button" onClick={() => setCollapsedSections((current) => ({ ...current, projects: false }))} data-testid="projects-nav">
+          <button className="sidebar-nav-button" type="button" aria-expanded={!searchOpen && !collapsedSections.projects} onClick={toggleProjects} data-testid="projects-nav">
             <Icon name="folder" size={17} /><span>Projects</span><span className="sidebar-nav-count">{projects.length || ''}</span>
           </button>
           <div className="sidebar-nav-wrap" data-popover-root>
@@ -1381,9 +1459,9 @@ export default function App() {
             </button>
             {openPopover === 'tools' && <div className="popover sidebar-action-menu" role="menu" aria-label="Tools">
               <div className="sidebar-action-heading">Use a browser tool</div>
-              <button type="button" role="menuitem" onClick={() => { setOpenPopover(null); attachTextFile() }}><Icon name="paperclip" size={16} />Attach a text file</button>
-              <button type="button" role="menuitem" onClick={() => { setOpenPopover(null); navigate(null); window.setTimeout(() => setVoicePanelOpen(true), 0) }}><Icon name="waveform" size={16} />Voice tools</button>
-              <button type="button" role="menuitem" onClick={() => { setOpenPopover(null); setOpenPopover('templates') }}><Icon name="briefcase" size={16} />Prompt templates</button>
+              <button type="button" role="menuitem" onClick={() => { setMobileNavOpen(false); attachTextFile() }}><Icon name="paperclip" size={16} />Attach a text file</button>
+              <button type="button" role="menuitem" onClick={() => { setMobileNavOpen(false); setOpenPopover('voice') }}><Icon name="waveform" size={16} />Voice tools</button>
+              <button type="button" role="menuitem" onClick={() => { setOpenPopover('templates') }}><Icon name="briefcase" size={16} />Prompt templates</button>
             </div>}
           </div>
           <div className="sidebar-nav-wrap" data-popover-root>
@@ -1433,7 +1511,7 @@ export default function App() {
                 ? conversations.filter((conversation) => conversation.pinned && !conversation.archived && !conversation.temporary).map((conversation) => renderConversation(conversation, 'pinned'))
                 : <div className="sidebar-empty compact">Pin a conversation to keep it handy.</div>)}
             </section>
-            <section className="sidebar-section" aria-label="Projects" data-testid="projects-section">
+            <section className="sidebar-section" aria-label="Projects" data-testid="projects-section" ref={projectsRef}>
               <div className="section-heading-row">
                 <button className="section-heading" type="button" aria-expanded={!collapsedSections.projects} onClick={() => setCollapsedSections((current) => ({ ...current, projects: !current.projects }))}>
                   <span>Projects</span><Icon className={collapsedSections.projects ? '' : 'is-open'} name="chevron" size={14} />
@@ -1447,7 +1525,7 @@ export default function App() {
                       <Icon className={collapsedProjects[project.id] ? '' : 'is-open'} name="chevron" size={13} /><Icon name="folder" size={15} /><span>{project.name}</span>
                     </button>
                     <button className="icon-button project-more" type="button" aria-label={`Options for ${project.name}`} aria-haspopup="menu" aria-expanded={openPopover === `project:${project.id}`} onClick={() => setOpenPopover((current) => current === `project:${project.id}` ? null : `project:${project.id}`)}><Icon name="more" size={16} /></button>
-                    {openPopover === `project:${project.id}` && <div className="popover history-menu project-menu" role="menu">
+                    {openPopover === `project:${project.id}` && <div className="popover history-menu project-menu" role="menu" ref={revealHistoryMenu}>
                       <button type="button" role="menuitem" onClick={() => { setNewConversationProjectId(project.id); navigate(null); setOpenPopover(null) }}><Icon name="plus" size={16} />New chat in project</button>
                       <button type="button" role="menuitem" onClick={() => { setProjectDialog({ kind: 'rename', project }); setDialogValue(project.name); setOpenPopover(null) }}><Icon name="edit" size={16} />Rename project</button>
                       <button type="button" role="menuitem" onClick={() => { setProjectDialog({ kind: 'delete', project }); setOpenPopover(null) }}><Icon name="trash" size={16} />Delete project</button>
@@ -1575,17 +1653,14 @@ export default function App() {
             </div>
             <div className="conversation-composer-wrap">
               {turnError && <TurnErrorNotice error={turnError} currentModel={currentModel} alternativeModel={alternateModel} onSwitchModel={chooseModel} onDismiss={() => setTurnError(null)} />}
-              {attachedFileName && <div className="attachment-chip"><Icon name="file" size={14} /> {attachedFileName}<button type="button" aria-label="Remove attached file" onClick={() => {
-                setCurrentDraft((current) => removeAttachedFileSection(current, attachedFileName))
-                setAttachedFileName('')
-              }}><Icon name="close" size={14} /></button></div>}
+              {attachmentChip}
               <Composer
                 value={draft}
                 onChange={setCurrentDraft}
                 onSubmit={onSubmitDraft}
                 onStop={() => void stopTurn()}
                 isSending={isSending}
-                canSend={Boolean(draft.trim())}
+                canSend={Boolean(draft.trim() || attached)}
                 listening={isListening}
                 voiceAvailable={voiceAvailable}
                 voiceInputEnabled={voiceInputEnabled}
@@ -1601,8 +1676,8 @@ export default function App() {
                 onChooseModel={chooseModel}
                 modelOpen={openPopover === 'model'}
                 onToggleModel={() => setOpenPopover((value) => value === 'model' ? null : 'model')}
-                voicePanelOpen={voicePanelOpen}
-                onToggleVoicePanel={() => setVoicePanelOpen((value) => !value)}
+                voicePanelOpen={openPopover === 'voice'}
+                onToggleVoicePanel={() => setOpenPopover((value) => value === 'voice' ? null : 'voice')}
                 onToggleVoice={toggleVoice}
                 onSpeakLatest={speakLatestResponse}
                 canSpeakLatest={canSpeakLatest}
@@ -1621,17 +1696,14 @@ export default function App() {
               {temporaryMode && <p className="temporary-explainer">This chat won’t appear in history and will expire after 24 hours.</p>}
               <div className="home-composer">
                 {turnError && <TurnErrorNotice error={turnError} currentModel={currentModel} alternativeModel={alternateModel} onSwitchModel={chooseModel} onDismiss={() => setTurnError(null)} />}
-                {attachedFileName && <div className="attachment-chip"><Icon name="file" size={14} /> {attachedFileName}<button type="button" aria-label="Remove attached file" onClick={() => {
-                  setCurrentDraft((current) => removeAttachedFileSection(current, attachedFileName))
-                  setAttachedFileName('')
-                }}><Icon name="close" size={14} /></button></div>}
+                {attachmentChip}
                 <Composer
                   value={draft}
                   onChange={setCurrentDraft}
                   onSubmit={onSubmitDraft}
                   onStop={() => void stopTurn()}
                   isSending={isSending}
-                  canSend={Boolean(draft.trim())}
+                  canSend={Boolean(draft.trim() || attached)}
                   listening={isListening}
                   voiceAvailable={voiceAvailable}
                   voiceInputEnabled={voiceInputEnabled}
@@ -1647,8 +1719,8 @@ export default function App() {
                   onChooseModel={chooseModel}
                   modelOpen={openPopover === 'model'}
                   onToggleModel={() => setOpenPopover((value) => value === 'model' ? null : 'model')}
-                  voicePanelOpen={voicePanelOpen}
-                  onToggleVoicePanel={() => setVoicePanelOpen((value) => !value)}
+                  voicePanelOpen={openPopover === 'voice'}
+                  onToggleVoicePanel={() => setOpenPopover((value) => value === 'voice' ? null : 'voice')}
                   onToggleVoice={toggleVoice}
                   onSpeakLatest={speakLatestResponse}
                   canSpeakLatest={canSpeakLatest}

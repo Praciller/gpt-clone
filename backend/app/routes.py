@@ -176,10 +176,11 @@ def register_routes(app: FastAPI, config: Settings) -> None:
                   AND c.temporary = FALSE
                   AND (
                     $2::text IS NULL
-                    OR c.title ILIKE ('%' || $2 || '%')
+                    OR strpos(lower(c.title), lower($2)) > 0
                     OR EXISTS (
                         SELECT 1 FROM messages m
-                        WHERE m.conversation_id = c.id AND m.content ILIKE ('%' || $2 || '%')
+                        WHERE m.conversation_id = c.id
+                          AND strpos(lower(m.content), lower($2)) > 0
                     )
                   )
                 ORDER BY c.updated_at DESC, c.id DESC

@@ -528,6 +528,19 @@ test('session initializes before any history request can race its cookie', async
   expect(guardCounts).toEqual({ prematureRequests: 0, workspaceHeaderFailures: 0 })
 })
 
+test('Stop during chat creation cancels before inference and restores the draft', async ({ page }) => {
+  await mockPage(page, { createDelayMs: 800 })
+  const input = page.getByTestId('composer-input')
+  await input.fill('Cancel this pending request')
+  await page.getByTestId('send-button').click()
+  await page.getByTestId('stop-button').click()
+  await expect(page.getByTestId('stop-button')).toBeHidden()
+  expect(await turnRequests(page)).toHaveLength(0)
+  await expect(input).toHaveValue('Cancel this pending request')
+  await expect(page.getByTestId('conversation-item')).toHaveCount(0)
+  await expect(page).toHaveURL('/')
+})
+
 test('a delayed new-chat request does not hijack a conversation opened in the meantime', async ({ page }) => {
   await mockPage(page, { createDelayMs: 500, seedConversations: true })
   await page.getByTestId('composer-input').fill('Keep me in the chat I choose.')
@@ -612,7 +625,7 @@ test('project conversations can be created in context, pinned, and archived', as
   const row = page.getByTestId('conversation-item').first()
   await row.getByTestId('conversation-menu').click()
   await row.getByTestId('pin-conversation').click()
-  await page.getByTestId('pinned-section').getByRole('button', { name: /Pinned/ }).click()
+  await expect(page.getByTestId('pinned-section').getByRole('button', { name: /Pinned/ })).toHaveAttribute('aria-expanded', 'true')
   const pinned = page.getByTestId('conversation-item').filter({ hasText: 'New conversation' })
   await expect(pinned).toBeVisible()
   await pinned.getByTestId('conversation-menu').click()

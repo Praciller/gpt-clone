@@ -43,7 +43,7 @@ jobs:
 
       - name: Run browser flow
         working-directory: tests
-        run: npx playwright test
+        run: npx playwright test --fail-on-flaky-tests
 
       - name: Run no-cost demo load smoke
         run: python tests/load_smoke.py --users 8 --turns 2

@@ -100,7 +100,18 @@ Before serving an API version older than migration 002, remove temporary rows or
 
 ## Verify changes
 
-The CI badge above links to the live workflow, which runs the backend suite, browser flows, and a no-cost demo load check. To reproduce the checks locally:
+The CI badge links to the workflow for the PostgreSQL integration suite, browser flows, and a no-cost demo load check. A browser test that only passes on retry fails CI.
+
+For a quick product review, try these checks with a fresh guest session.
+
+| Action | Expected behavior | Automated coverage |
+| --- | --- | --- |
+| Open Templates, send a prompt, then choose Tools → Voice tools | The original chat stays open. Escape dismisses the panel. | [Sidebar and mobile controls](tests/e2e/controls.spec.ts) |
+| Attach a text file, type a question and remove the file | The question stays intact. Only the remaining text is sent. | [Draft and attachment behavior](tests/e2e/controls.spec.ts) |
+| Stop while the first chat is being created | The prompt returns to the composer and inference never starts. | [Delayed requests and model limits](tests/e2e/limits.spec.ts) |
+| Delete a chat while search is loading | Late results cannot put the deleted chat back in history. | [History and search](tests/e2e/history.spec.ts) |
+
+To reproduce the checks locally:
 
 ```sh
 docker compose up --build -d --wait

@@ -1,4 +1,4 @@
-import { useCallback, type KeyboardEvent, type RefObject } from 'react'
+import { useCallback, useLayoutEffect, useRef, type KeyboardEvent, type RefObject } from 'react'
 import { Icon } from './Icon'
 import type { Session } from './types'
 
@@ -109,15 +109,44 @@ export function Composer({
   readAloudEnabled: boolean
   onOpenVoiceSettings: () => void
 }) {
+  const composerRef = useRef<HTMLDivElement>(null)
   const resizeInput = useCallback((element: HTMLTextAreaElement | null) => {
     if (!element) return
     element.style.height = '0px'
     element.style.height = `${Math.min(element.scrollHeight, 200)}px`
   }, [])
 
+  useLayoutEffect(() => {
+    resizeInput(inputRef.current)
+  }, [inputRef, resizeInput, value])
+
+  useLayoutEffect(() => {
+    const composer = composerRef.current
+    if (!composer || !(modelOpen || addOpen || voicePanelOpen)) return
+    const stage = composer.closest('.chat-stage')
+    if (!stage) return
+    const positionPanel = () => {
+      const bounds = stage.getBoundingClientRect()
+      const rect = composer.getBoundingClientRect()
+      const above = rect.top - bounds.top
+      const below = bounds.bottom - rect.bottom
+      composer.dataset.panelSide = above >= below ? 'above' : 'below'
+      composer.style.setProperty('--panel-space', Math.max(0, Math.max(above, below) - 16) + 'px')
+    }
+    positionPanel()
+    const observer = new ResizeObserver(positionPanel)
+    observer.observe(stage)
+    observer.observe(composer)
+    stage.addEventListener('scroll', positionPanel)
+    return () => {
+      observer.disconnect()
+      stage.removeEventListener('scroll', positionPanel)
+    }
+  }, [modelOpen, addOpen, voicePanelOpen])
+
   return (
     <div className="composer-shell">
-      <div className="composer" data-testid="composer">
+      <div ref={composerRef} className="composer" data-testid="composer">
         <div className="composer-left" data-popover-root>
           <button className="icon-button composer-add" type="button" aria-label="Add context" aria-haspopup="menu" aria-expanded={addOpen} onClick={onToggleAdd}>
             <Icon name="plus" size={20} />
@@ -130,7 +159,7 @@ export function Composer({
         <textarea
           ref={inputRef}
           value={value}
-          onChange={(event) => { onChange(event.target.value); resizeInput(event.target) }}
+          onChange={(event) => onChange(event.target.value)}
           onKeyDown={onKeyDown}
           rows={1}
           aria-label="Message GPT"
@@ -143,10 +172,10 @@ export function Composer({
             <button className="icon-button stop-button" type="button" aria-label="Stop response" onClick={onStop} data-testid="stop-button"><Icon name="stop" size={17} /></button>
           ) : <>
             <button className={`icon-button voice-button ${listening ? 'is-listening' : ''}`} type="button" aria-label={listening ? 'Stop voice dictation' : 'Start voice dictation'} title="Dictate a message" onClick={onVoice} disabled={!voiceAvailable}><Icon name="mic" size={18} /></button>
-            <button className={`send-button ${canSend ? 'is-ready' : 'is-waveform'}`} type="button" aria-label={canSend ? 'Send message' : 'Open voice tools'} title={canSend ? 'Send message' : 'Open voice tools'} onClick={canSend ? onSubmit : onToggleVoicePanel} data-testid="send-button"><Icon name={canSend ? 'send' : 'waveform'} size={17} /></button>
+            <button data-popover-root className={`send-button ${canSend ? 'is-ready' : 'is-waveform'}`} type="button" aria-label={canSend ? 'Send message' : 'Open voice tools'} title={canSend ? 'Send message' : 'Open voice tools'} onClick={canSend ? onSubmit : onToggleVoicePanel} data-testid="send-button"><Icon name={canSend ? 'send' : 'waveform'} size={17} /></button>
           </>}
         </div>
-        {voicePanelOpen && <div className="voice-panel" role="dialog" aria-label="Voice tools">
+        {voicePanelOpen && <div className="voice-panel" data-popover-root role="dialog" aria-label="Voice tools">
           <div className="voice-panel-heading"><span>Voice tools</span><button className="icon-button" type="button" aria-label="Close voice tools" onClick={onToggleVoicePanel}><Icon name="close" size={15} /></button></div>
           <p className="voice-privacy-note">Your browser may process audio with its speech service. GPT receives the transcript only after you send it.</p>
           <button className="voice-action" type="button" onClick={onToggleVoice} disabled={!voiceAvailable}><Icon name={listening ? 'stop' : 'mic'} size={16} />{listening ? 'Stop dictation' : 'Dictate a message'}</button>

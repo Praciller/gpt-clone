@@ -41,7 +41,7 @@ test('demo projects scope new chats and archive them without losing the transcri
     const row = page.getByTestId('conversation-item').first()
     await row.getByTestId('conversation-menu').click()
     await row.getByTestId('pin-conversation').click()
-    await page.getByTestId('pinned-section').getByRole('button', { name: /Pinned/ }).click()
+    await expect(page.getByTestId('pinned-section').getByRole('button', { name: /Pinned/ })).toHaveAttribute('aria-expanded', 'true')
     const pinnedRow = page.getByTestId('pinned-section').getByTestId('conversation-item').first()
     await expect(pinnedRow).toBeVisible()
     await pinnedRow.getByTestId('conversation-menu').click()

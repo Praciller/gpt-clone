@@ -206,8 +206,8 @@ async def _call(ws: WebSocket, config: Settings, target: ModelTarget) -> int:
     options = CreateConversationBody(
         temporary=start.get("temporary", False), projectId=start.get("projectId"),
     )
-    history = VoiceHistory(session, chat, options, target.id)
     files = CallFiles(session, chat, start.get("imageMessageId"), start.get("pdfMessageId"))
+    history = VoiceHistory(session, chat, options, target.id, has_pdf=bool(files.pdf_id))
     calls = ws.app.state.voice_calls
     if session in calls or len(calls) >= 3:
         return 4423

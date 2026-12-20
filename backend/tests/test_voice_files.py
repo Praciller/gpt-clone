@@ -20,6 +20,8 @@ PHOTO = "data:image/jpeg;base64,/9j/4AAQ/9k="
 
 
 class FileLive(FakeLive):
+    announce = False
+
     def __init__(self, *args, **kwargs):
         super().__init__()
         self.tool = False
@@ -35,6 +37,10 @@ class FileLive(FakeLive):
         if "toolResponse" in msg:
             result = msg["toolResponse"]["functionResponses"][0]
             assert result == {"name": "read_pdf", "id": "1", "response": {"result": "456"}}
+            if self.announce:
+                await self.messages.put({"serverContent": {
+                    "outputTranscription": {"text": "Checking."}, "turnComplete": True,
+                }})
             await self.messages.put({"serverContent": {
                 "outputTranscription": {"text": "456"}, "turnComplete": True,
             }})
@@ -74,8 +80,10 @@ def media(settings, monkeypatch):
         yield client, chat, image, pdf
 
 
-def test_file_context_and_tool_turn_boundaries(media, monkeypatch):
+@pytest.mark.parametrize("announce", [False, True])
+def test_file_context_and_tool_turn_boundaries(media, monkeypatch, announce):
     client, chat, image, pdf = media
+    monkeypatch.setattr(FileLive, "announce", announce)
     reads = []
 
     async def stream(target, history, limit, *, pdf):
@@ -94,12 +102,15 @@ def test_file_context_and_tool_turn_boundaries(media, monkeypatch):
         assert [ws.receive_json()["type"] for _ in range(6)] == [
             "input", "readingPdf", "pdfDone", "output", "saved", "turn",
         ]
+        if announce:
+            assert [ws.receive_json()["type"] for _ in range(3)] == ["output", "saved", "turn"]
         ws.send_text("end")
         assert ws.receive_json()["type"] == "ended"
     assert reads == [DOC]
     result = client.get("/api/conversations/" + chat)
     assert "base64" not in result.text and DOC.split(",")[1] not in result.text
-    assert [m["content"] for m in result.json()["messages"]][4:] == ["invoice?", "456"]
+    expected = "Checking.\n456" if announce else "456"
+    assert [m["content"] for m in result.json()["messages"]][4:] == ["invoice?", expected]
 
 
 def test_wrong_type_cross_chat_cross_guest_and_expiry(media):

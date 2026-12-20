@@ -22,8 +22,10 @@ class VoiceHistory:
     model: str
     question: str = ""
     answer: str = ""
+    last_reply: str | None = None
+    has_pdf: bool = False
 
-    async def _check_chat(self, db: asyncpg.Connection) -> int:
+    async def _check_chat(self, db: asyncpg.Connection, *, appending: bool = False) -> int:
         assert self.conversation_id is not None
         chat = await get_owned_conversation(
             db, self.conversation_id, self.session, for_update=True,
@@ -36,7 +38,7 @@ class VoiceHistory:
         )
         if state["busy"]:
             raise HTTPException(409)
-        if state["size"] + 2 > 200:
+        if not appending and state["size"] + 2 > 200:
             raise HTTPException(413)
         return state["size"]
 
@@ -76,7 +78,26 @@ class VoiceHistory:
                 row = await insert_conversation(db, self.session, self.options)
                 chat_id, count = row["id"], 0
             else:
-                chat_id, count = self.conversation_id, await self._check_chat(db)
+                chat_id = self.conversation_id
+                continuing = bool(self.has_pdf and self.last_reply and not question)
+                count = await self._check_chat(db, appending=continuing)
+                # A tool acknowledgement and its spoken result can complete separately.
+                # Only extend this call's own reply while it is still the latest message.
+                if continuing:
+                    updated = await db.fetchval(
+                        """UPDATE messages SET content=concat_ws(chr(10), NULLIF(content,''), $3::text),
+                                  status=$4, updated_at=NOW()
+                           WHERE id=$1 AND conversation_id=$2 AND role='assistant'
+                             AND sequence=(SELECT max(sequence) FROM messages WHERE conversation_id=$2)
+                             AND length(content)+length($3::text)<16000
+                           RETURNING id""",
+                        self.last_reply, chat_id, answer, "interrupted" if interrupted else "completed",
+                    )
+                    if not updated:
+                        raise HTTPException(409)
+                    await db.execute("UPDATE conversations SET updated_at=NOW() WHERE id=$1", chat_id)
+                    self.question = self.answer = ""
+                    return chat_id
             await db.execute(
                 """INSERT INTO chat_turns
                    (id, conversation_id, client_turn_id, request_hash,
@@ -99,5 +120,6 @@ class VoiceHistory:
                    WHERE id=$1""", chat_id, title,
             )
         self.question = self.answer = ""
+        self.last_reply = None if interrupted else assistant
         self.conversation_id = chat_id
         return chat_id

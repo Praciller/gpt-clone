@@ -19,7 +19,7 @@ dependencies = [
 test = [
     "httpx>=0.27,<1",
     "httpx2>=2,<3",
-    "pytest>=8,<9",
+    "pytest>=9.0.3,<10",
 ]
 
 [tool.pytest.ini_options]
